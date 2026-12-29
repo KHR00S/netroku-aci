@@ -230,7 +230,7 @@ export function AppSidebar({ role }: { role: 'admin' | 'member' }) {
                 if (item.children && item.children.length > 0) {
                   return (
                     <Collapsible
-                      key={item.href}
+                      key={item.href ?? item.label}
                       asChild
                       defaultOpen={groupActive}
                       className="group/collapsible"

@@ -8,11 +8,21 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import options
+
 DATA = Path(os.getenv("AUTOMATION_DATA", "data")).resolve()
 ZONE = os.getenv("AUTOMATION_TIMEZONE", "Asia/Jakarta")
 BACKUP = "site;hostname;description;device_type;ip;username;password"
 HEALTH = "hostname;ip;device_type;username;password"
-AUDIT_TYPES = ("cisco_ios", "cisco_xe", "cisco_ios_telnet")
+IOS_TYPES = ("cisco_ios", "cisco_xe", "cisco_ios_telnet")
+# Features that sign in to each listed address once, with their accepted types.
+DIRECT_TYPES = {
+    "branch-audit": IOS_TYPES,
+    "branch-discovery": (*IOS_TYPES, "cisco_nxos"),
+    "security-advisories": (*IOS_TYPES, "cisco_nxos"),
+    "cutover": IOS_TYPES,
+    "wlc-checklist": ("cisco_xe", "cisco_wlc"),
+}
 HEALTH_GROUPS = {"health-aci": "APIC", "health-legacy": "Devices"}
 FORMATS = {
     "backup": {
@@ -23,6 +33,10 @@ FORMATS = {
     },
     **{feature: {group: HEALTH} for feature, group in HEALTH_GROUPS.items()},
     "branch-audit": {"Devices": HEALTH},
+    "branch-discovery": {"Routers": "site;" + HEALTH, "Head office": "site;" + HEALTH},
+    "cutover": {"Devices": "site;role;" + HEALTH},
+    "security-advisories": {"Devices": HEALTH},
+    "wlc-checklist": {"Controllers": HEALTH},
 }
 
 
@@ -98,9 +112,14 @@ def inventory(feature, group, text):
                     raise Invalid(
                         f"{error} requires the matching platform. Use apic for ACI health."
                     )
-                if feature == "branch-audit" and kind not in AUDIT_TYPES:
-                    raise Invalid(f"{error} requires {', '.join(AUDIT_TYPES)}.")
+                types = DIRECT_TYPES.get(feature)
+                if types and kind not in types:
+                    raise Invalid(f"{error} requires {', '.join(types)}.")
                 device["device_type"] = kind
+            if "role" in device:
+                device["role"] = device["role"].lower()
+                if device["role"] not in ("router", "switch"):
+                    raise Invalid(f"{error} requires the role router or switch.")
             if device.get("site", "").startswith("HO/"):
                 device["site"] = device["site"].replace("/", "_")
             name = device.get("hostname") or device.get("device") or device.get("site")
@@ -121,7 +140,7 @@ def inventory(feature, group, text):
                         f"{error} conflicts with line {line}. Check the site, device and IP."
                     )
                 backup_names.setdefault(label, []).append(device)
-            elif feature == "branch-audit":
+            elif feature in DIRECT_TYPES:
                 identity = device["ip"].casefold()
             else:
                 identity = (health_feature(device), name[:31].casefold())
@@ -196,6 +215,7 @@ def public_settings(feature, config):
         group: config.get("workers", {}).get(group, 10) for group in FORMATS[feature]
     }
     result["counts"] = {k: len(v) for k, v in config.get("devices", {}).items()}
+    result["options"] = options.public(feature, config.get("options", {}))
     result["ready"] = all(webex(feature, config))
     result["customSaved"] = bool(config.get("token") and config.get("room"))
     return result
@@ -219,8 +239,16 @@ def configure(feature, data, old):
         "webex",
     ):
         config[key] = data.get(key, config[key])
-    for key in ("counts", "ready", "customSaved"):
+    for key in ("counts", "ready", "customSaved", "options"):
         del config[key]
+    try:
+        config["options"] = options.update(
+            feature, data.get("options"), old.get("options", {})
+        )
+    except options.OptionError as exc:
+        raise Invalid(str(exc)) from exc
+    if feature == "cutover" and config["cadence"] != "manual":
+        raise Invalid("Cutover only runs manually.")
 
     def number(n, low, high):
         return type(n) is int and low <= n <= high

@@ -70,9 +70,10 @@ class Device:
         self.closed = True
 
 
-def summary(replies):
+def summary(replies, expected=None):
     device = Device(replies)
-    values, neighbors = audit.inspect(audit.Session(device).show)
+    allowed = audit.ALLOWED | {command for command in replies}
+    values, neighbors = audit.inspect(audit.Session(device, allowed).show, expected)
     return dict(zip(audit.SUMMARY[3:], values)), neighbors, device
 
 
@@ -129,6 +130,80 @@ def test_switch_findings():
     assert audit.BGP_CONFIG not in device.sent
 
 
+def test_expected_values():
+    expected = {
+        "aaa": ["192.0.2.11", "192.0.2.13"],
+        "ntp": ["192.0.2.20", "192.0.2.21"],
+        "snmp": [SECRET, "other-secret"],
+        "prefixes": ["203.0.113.0/24", "198.51.100.0/24"],
+        "vlan": [33],
+        "host": [78],
+    }
+    replies = {
+        **ROUTER,
+        "show ip bgp 203.0.113.0/24": "BGP routing table entry for 203.0.113.0/24, version 5",
+        "show ip bgp 198.51.100.0/24": "% Network not in table",
+        audit.INTERFACES: """interface GigabitEthernet0/0/1.33
+ encapsulation dot1Q 33
+ ip address 192.0.2.78 255.255.255.240 secondary
+ ip address 192.0.2.77 255.255.255.240
+interface Vlan330
+ ip address 192.0.2.178 255.255.255.0
+""",
+    }
+    row, _, _ = summary(replies, expected)
+    assert row["Missing AAA servers"] == "192.0.2.13"
+    assert row["Missing NTP servers"] == "192.0.2.21"
+    assert row["Expected SNMP found"] == "1/2"
+    assert row["Missing BGP prefixes"] == "198.51.100.0/24"
+    assert row["VLAN address"] == "GigabitEthernet0/0/1.33 192.0.2.77"
+    assert row["Findings"].split("; ") == [
+        "AAA server missing",
+        "NTP server missing",
+        "Expected SNMP community missing",
+        "BGP neighbor down",
+        "BGP prefix missing",
+        "VLAN 33 address does not end in .78",
+    ]
+    # A later unreadable check must not change the BGP result.
+    del replies[audit.INTERFACES]
+    again, _, _ = summary(replies, expected)
+    assert again["BGP established"] == row["BGP established"] == "1/2"
+    assert SECRET not in str(row)
+
+
+def test_changes_keep_the_last_readable_values():
+    def step(state, replies, access="OK"):
+        if access != "OK":
+            return audit.compare(state, access, None, [], "later")
+        row, peers, _ = summary(replies)
+        values = [row[k] for k in audit.SUMMARY[3:-1]] + [""]
+        return audit.compare(state, "OK", values, peers, "now")
+
+    rows, state = step(None, ROUTER)
+    assert rows == []
+    rows, state = step(state, {}, "Unreachable")
+    assert rows == [["Changed", "Access", "OK", "Unreachable"]]
+    changed = {
+        **ROUTER,
+        audit.NTP: "Clock is unsynchronized",
+        audit.BGP: BGP.replace("Idle (Admin)", "12"),
+    }
+    rows, state = step(state, changed)
+    assert ["New finding", "NTP not synchronized", "", ""] in rows
+    assert ["Resolved", "BGP neighbor down", "", ""] in rows
+    assert [
+        "Changed",
+        "BGP neighbor 198.51.100.5",
+        "Idle (Admin)",
+        "Established",
+    ] in rows
+    # Rejected commands must not look like resolved findings or removed neighbors.
+    rows, state = step(state, {audit.VERSION: VERSION})
+    assert not [r for r in rows if r[0] == "Resolved" or "neighbor" in r[1]]
+    assert "NTP not synchronized" in state["findings"]
+
+
 def test_boot_and_allowlist():
     stack = "Current Boot Variables:\nBOOT variable = flash:a.bin;\nBoot Variables on next reload:\nBOOT variable = flash:b.bin;"
     assert audit.boot(stack) == "flash:b.bin"
@@ -151,10 +226,12 @@ def client(tmp_path, monkeypatch):
 
 def test_run_through_worker(client, monkeypatch):
     url = "/work?feature=branch-audit"
-    rows = [
-        f"router-{n};192.0.2.{n};cisco_ios;operator;{SECRET}" for n in (1, 2, 3)
-    ]
-    form = {"action": "save", "workers": {"Devices": 3}}
+    rows = [f"router-{n};192.0.2.{n};cisco_ios;operator;{SECRET}" for n in (1, 2, 3)]
+    form = {
+        "action": "save",
+        "workers": {"Devices": 3},
+        "options": {"snmp": SECRET, "aaa": "192.0.2.11, 192.0.2.12"},
+    }
 
     def save(csv):
         return client.post(url, json={**form, "uploads": {"Devices": csv}})
@@ -166,6 +243,24 @@ def test_run_through_worker(client, monkeypatch):
         response = save(bad)
         assert response.status_code == 400 and SECRET.encode() not in response.data
     assert save("\n".join(rows)).status_code == 200
+
+    saved = client.get(url).json["settings"]["options"]
+    assert SECRET not in str(saved)
+    assert [o["saved"] for o in saved if o["key"] == "snmp"] == [1]
+    assert (
+        client.post(
+            url, json={**form, "uploads": {}, "options": {"aaa": "x"}}
+        ).status_code
+        == 400
+    )
+    # A blank secret keeps the saved value.
+    assert (
+        client.post(
+            url, json={**form, "uploads": {}, "options": {"snmp": ""}}
+        ).status_code
+        == 200
+    )
+    assert client.get(url).json["settings"]["options"][2]["saved"] == 1
 
     devices = []
 
@@ -186,6 +281,7 @@ def test_run_through_worker(client, monkeypatch):
     assert run["groups"] == {"Devices": {"success": 1, "failed": 2}}
     assert run["metrics"]["BGP down"] == 1
     assert run["files"] == ["branch-audit.xlsx", "failed-hosts.xlsx"]
+    assert run["metrics"]["changes"] == 0
     assert devices[0].closed
 
     book = load_workbook(os.path.join(run["folder"], "branch-audit.xlsx"))

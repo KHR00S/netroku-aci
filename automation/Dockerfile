@@ -2,7 +2,7 @@ FROM python:3.13-slim
 WORKDIR /worker
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY service.py settings.py collectors.py audit.py branch.py commands.txt branch_commands.txt ./
+COPY service.py settings.py collectors.py options.py audit.py branches.py cutover.py advisories.py wlc.py branch.py commands.txt branch_commands.txt ./
 COPY netroku_cli ./netroku_cli
 COPY ntc_templates ./ntc_templates
 COPY pm ./pm

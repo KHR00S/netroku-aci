@@ -2,7 +2,26 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { INPUT_CLS, SELECT_CLS, LABEL_CLS } from '@/lib/ui-classes'
 import { type State, panel, warning } from './model'
-import { IconFileSpreadsheet, IconClock, IconFolder, IconMessage } from '@tabler/icons-react'
+import {
+  IconAdjustments,
+  IconFileSpreadsheet,
+  IconClock,
+  IconFolder,
+  IconMessage,
+} from '@tabler/icons-react'
+
+const INVENTORY_HELP: Record<string, string> = {
+  'branch-audit':
+    'Upload the branch routers and switches to audit. The audit only runs show commands. SNMP community strings and AAA keys are left out of the report.',
+  'branch-discovery':
+    'List branch routers to find the switches behind them, and head-office devices to record. Each router account also signs in to its switches. Only show commands run.',
+  cutover:
+    'List one router and every switch for each site. Use the role router or switch. Saving and checking never change a device.',
+  'security-advisories':
+    'Upload the devices whose software versions you want to check. Only show version runs. Cisco receives the software type and version, never a hostname or address.',
+  'wlc-checklist':
+    'Upload the wireless controllers. Use cisco_xe for Catalyst 9800 and cisco_wlc for AireOS. Only show commands run.',
+}
 
 export function Setup({
   feature,
@@ -25,6 +44,7 @@ export function Setup({
   const [remove, removeGroup] = useState<Record<string, boolean>>({})
   const [error, fail] = useState('')
   const backup = feature === 'backup'
+  const removable = !feature.startsWith('health-') && Object.keys(data.formats).length > 1
   const health = feature.startsWith('health-')
   const firstHealthSetup = health && !Object.values(data.healthCounts ?? {}).some(Boolean)
   const section = panel + ' p-5 space-y-4'
@@ -50,6 +70,9 @@ export function Setup({
           await save({
             ...s,
             uploads,
+            options: Object.fromEntries(
+              data.settings.options.map(({ key }) => [key, form.get('option-' + key)]),
+            ),
             token: form.get('token'),
             room: form.get('room'),
             action: firstHealthSetup ? 'setup-health' : 'save',
@@ -67,7 +90,7 @@ export function Setup({
           {backup
             ? 'Add one or more groups. Each group has its own folder and worker pool.'
             : !health
-              ? 'Upload the branch routers and switches to audit. The audit only runs show commands. SNMP community strings and AAA keys are left out of the report.'
+              ? INVENTORY_HELP[feature]
               : 'Upload one CSV for both health checks. Device types containing “apic” go to ACI. All other rows go to Legacy. Each platform present in the file replaces its saved device list.'}{' '}
           Upload UTF-8 CSV files with or without the template header. Saved credentials are
           encrypted. Leave a file blank to keep the current inventory.
@@ -103,7 +126,7 @@ export function Setup({
                 >
                   CSV template
                 </a>
-                {backup && s.counts[name] > 0 && (
+                {removable && s.counts[name] > 0 && (
                   <label className="flex items-center gap-1 text-xs">
                     <input
                       type="checkbox"
@@ -154,91 +177,131 @@ export function Setup({
           </div>
         ))}
       </div>
-      <div className="grid items-start gap-5 lg:grid-cols-2">
+      {data.settings.options.length > 0 && (
         <div className={section}>
           <h2 className={heading}>
-            <IconClock size={18} /> Schedule{' '}
-            <span className="ml-auto text-xs font-normal text-muted-foreground">{data.zone}</span>
+            <IconAdjustments size={18} /> {feature === 'cutover' ? 'Branch rules' : 'Options'}
           </h2>
-          <label className="block">
-            <span className={LABEL_CLS}>Frequency</span>
-            <select
-              className={SELECT_CLS}
-              value={s.cadence}
-              onChange={(e) => set({ ...s, cadence: e.target.value })}
-            >
-              {Object.entries({
-                manual: 'Manual only',
-                hourly: 'Hourly',
-                daily: 'Daily',
-                weekly: 'Weekly',
-                interval: 'Every N minutes',
-              }).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {s.cadence === 'weekly' && (
-            <label className="block">
-              <span className={LABEL_CLS}>Day</span>
-              <select
-                className={SELECT_CLS}
-                value={s.weekday}
-                onChange={(e) => set({ ...s, weekday: Number(e.target.value) })}
-              >
-                {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(
-                  (day, i) => (
-                    <option value={i} key={day}>
-                      {day}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
+          <div className="grid gap-4 md:grid-cols-2">
+            {data.settings.options.map((option) => (
+              <label key={option.key} className="block">
+                <span className={LABEL_CLS}>{option.label}</span>
+                <input
+                  className={INPUT_CLS}
+                  name={'option-' + option.key}
+                  type={option.secret ? 'password' : 'text'}
+                  autoComplete={option.secret ? 'new-password' : 'off'}
+                  defaultValue={option.value}
+                  placeholder={
+                    option.secret && option.saved
+                      ? 'Saved · leave blank to keep, or type none to clear'
+                      : ''
+                  }
+                />
+                <span className="mt-1 block text-xs text-muted-foreground">{option.help}</span>
+              </label>
+            ))}
+          </div>
+          {feature === 'branch-audit' && (
+            <p className="text-xs text-muted-foreground">
+              Leave a field blank to skip that check. Separate several values with spaces or commas.
+            </p>
           )}
-          {s.cadence === 'interval' ? (
+        </div>
+      )}
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        {feature !== 'cutover' && (
+          <div className={section}>
+            <h2 className={heading}>
+              <IconClock size={18} /> Schedule{' '}
+              <span className="ml-auto text-xs font-normal text-muted-foreground">{data.zone}</span>
+            </h2>
             <label className="block">
-              <span className={LABEL_CLS}>Minutes between runs</span>
-              <input
-                type="number"
-                required
-                min={5}
-                max={43200}
-                className={INPUT_CLS}
-                value={s.minutes || ''}
-                onChange={(e) => set({ ...s, minutes: Number(e.target.value) })}
-              />
-            </label>
-          ) : s.cadence === 'hourly' ? (
-            <label className="block">
-              <span className={LABEL_CLS}>Minute of each hour</span>
+              <span className={LABEL_CLS}>Frequency</span>
               <select
                 className={SELECT_CLS}
-                value={s.time.slice(3)}
-                onChange={(e) => set({ ...s, time: '00:' + e.target.value })}
+                value={s.cadence}
+                onChange={(e) => set({ ...s, cadence: e.target.value })}
               >
-                {Array.from({ length: 60 }, (_, i) => (
-                  <option key={i}>{String(i).padStart(2, '0')}</option>
+                {Object.entries({
+                  manual: 'Manual only',
+                  hourly: 'Hourly',
+                  daily: 'Daily',
+                  weekly: 'Weekly',
+                  interval: 'Every N minutes',
+                }).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
                 ))}
               </select>
             </label>
-          ) : (
-            s.cadence !== 'manual' && (
+            {s.cadence === 'weekly' && (
               <label className="block">
-                <span className={LABEL_CLS}>Start time</span>
+                <span className={LABEL_CLS}>Day</span>
+                <select
+                  className={SELECT_CLS}
+                  value={s.weekday}
+                  onChange={(e) => set({ ...s, weekday: Number(e.target.value) })}
+                >
+                  {[
+                    'Monday',
+                    'Tuesday',
+                    'Wednesday',
+                    'Thursday',
+                    'Friday',
+                    'Saturday',
+                    'Sunday',
+                  ].map((day, i) => (
+                    <option value={i} key={day}>
+                      {day}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {s.cadence === 'interval' ? (
+              <label className="block">
+                <span className={LABEL_CLS}>Minutes between runs</span>
                 <input
+                  type="number"
                   required
-                  type="time"
+                  min={5}
+                  max={43200}
                   className={INPUT_CLS}
-                  value={s.time}
-                  onChange={(e) => set({ ...s, time: e.target.value })}
+                  value={s.minutes || ''}
+                  onChange={(e) => set({ ...s, minutes: Number(e.target.value) })}
                 />
               </label>
-            )
-          )}
-        </div>
+            ) : s.cadence === 'hourly' ? (
+              <label className="block">
+                <span className={LABEL_CLS}>Minute of each hour</span>
+                <select
+                  className={SELECT_CLS}
+                  value={s.time.slice(3)}
+                  onChange={(e) => set({ ...s, time: '00:' + e.target.value })}
+                >
+                  {Array.from({ length: 60 }, (_, i) => (
+                    <option key={i}>{String(i).padStart(2, '0')}</option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              s.cadence !== 'manual' && (
+                <label className="block">
+                  <span className={LABEL_CLS}>Start time</span>
+                  <input
+                    required
+                    type="time"
+                    className={INPUT_CLS}
+                    value={s.time}
+                    onChange={(e) => set({ ...s, time: e.target.value })}
+                  />
+                </label>
+              )
+            )}
+          </div>
+        )}
         {backup && (
           <div className={section}>
             <h2 className={heading}>

@@ -69,6 +69,7 @@ services:
       BACKUP_WEBEX_ROOM_ID: ${BACKUP_WEBEX_ROOM_ID:-}
       HEALTH_WEBEX_TOKEN: ${HEALTH_WEBEX_TOKEN:-}
       HEALTH_WEBEX_ROOM_ID: ${HEALTH_WEBEX_ROOM_ID:-}
+      AUTOMATION_CUTOVER: ${AUTOMATION_CUTOVER:-}
     volumes:
       - netroku-automation:/data
       - ${AUTOMATION_BACKUP_VOLUME:-netroku-backups}:/backups

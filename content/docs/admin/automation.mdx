@@ -32,6 +32,28 @@ Upload the branch routers and switches, then select **Run now** or set a schedul
 
 SNMP community strings, AAA keys and raw output are not saved. Results are not sent to Webex.
 
+To compare against your own standard, open **Settings** and fill in **Options**. Blank fields skip that check. The **Changes** sheet lists what differs from the previous audit.
+
+## Branches & HO
+
+Upload branch routers and head-office devices. The worker finds the switches behind each router and records models and serial numbers in `branches.xlsx`. Devices that disappear are kept as **Not found**.
+
+## Cutover
+
+1. Upload the router and every switch for each site, then fill in **Branch rules**.
+2. Select **Run check** and review the position and steps for each branch. A check never changes a device.
+3. If an operator has enabled changes on the server, choose a direction, select branches and type the confirmation phrase.
+
+**Rollback to router** is not saved on the devices. **Rollout to SD-WAN** is saved. A branch that no longer matches its check is left unchanged. If a step fails, that branch stops where it is. Review its result before trying again.
+
+## Security Advisories
+
+Enter the Cisco API client ID and secret in **Settings**, upload devices and select **Run now**. Results match the software version only, so confirm that an affected feature is in use. **Not checked** means the lookup did not complete.
+
+## WLC Checklist
+
+Upload the wireless controllers and set a daily schedule. Each run produces a Word document with command evidence and a workbook that lists clients without a working address.
+
 ## Health Check
 
 Upload one inventory for both platforms. Device types containing `apic` go to ACI. All other rows go to Legacy. Set **ACI workers** and **Legacy workers** independently from either tab. The first save applies the schedule and Webex settings to each included platform. Later schedule and Webex edits apply to the selected tab. A mixed CSV updates both device lists.

@@ -352,6 +352,14 @@ function readLegacyNodes(files: string[], book?: Awaited<ReturnType<typeof readB
   return groups
 }
 
+const MAIN_REPORTS = [
+  'branch-audit.xlsx',
+  'branches.xlsx',
+  'cutover.xlsx',
+  'security-advisories.xlsx',
+  'wlc-checklist.xlsx',
+]
+
 export function Viewer({ base, run }: { base: string; run: Detail }) {
   const [filter, search] = useState('')
   const [choice, choose] = useState('')
@@ -360,7 +368,7 @@ export function Viewer({ base, run }: { base: string; run: Detail }) {
   const matches = files.filter((file) => file.toLowerCase().includes(filter.toLowerCase()))
   const path = matches.includes(choice)
     ? choice
-    : (matches.find((p) => p === 'branch-audit.xlsx') ??
+    : (matches.find((p) => MAIN_REPORTS.includes(p)) ??
       matches.find((p) => p === 'failed-hosts.xlsx') ??
       matches.find(
         (p) => p.startsWith('health-') || p.endsWith('_INTERFACES.xlsx') || p.endsWith('.txt'),
@@ -430,7 +438,9 @@ export function Viewer({ base, run }: { base: string; run: Detail }) {
           <TextView url={url} />
         )
       ) : (
-        <p className="text-muted-foreground">Download the archive to open it locally.</p>
+        <p className="text-muted-foreground">
+          Download the {path.endsWith('.docx') ? 'document' : 'archive'} to open it locally.
+        </p>
       )}
     </section>
   )
