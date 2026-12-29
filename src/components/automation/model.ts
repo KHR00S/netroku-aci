@@ -25,6 +25,7 @@ export type CutoverStep = {
   device: string
   name: string
   command: string
+  reason?: string
   status?: string
 }
 export type CutoverBranch = {

@@ -1,4 +1,4 @@
-"""Cisco security advisories for the software versions running on listed devices."""
+"""Cisco security advisories for listed devices, matched by version and configuration."""
 
 import json
 import re
@@ -8,17 +8,23 @@ from collections import Counter
 import requests
 from openpyxl import Workbook
 
+import advisory_rules as rules
 import audit
 
-ALLOWED = {audit.VERSION, audit.CLOCK}
+ALLOWED = {audit.VERSION, audit.CLOCK, *rules.COMMANDS}
 TOKEN_URL = "https://id.cisco.com/oauth2/default/v1/token"
 API_URL = "https://apix.cisco.com/security/advisories/v2/OSType/"
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Informational")
 PAUSE_SECONDS = 2.1  # openVuln allows 30 calls a minute.
+VERDICTS = (rules.AFFECTED, rules.REVIEW, rules.CLEAR)
+NOT_COMPARED = "Matches the version"
 DEVICES = ["Hostname", "IP", "Access", "Model", "Software", "Version", "Lookup"]
-DEVICES += [*SEVERITIES[:3], "Device clock"]
+DEVICES += ["Configuration", *VERDICTS, *SEVERITIES[:3], "Fixed from", "Device clock"]
+FINDINGS = ["Hostname", "IP", "Model", "Version", "Severity", "Result", "Reason"]
+FINDINGS += ["Advisory", "Title", "First fixed", "Link"]
 ADVISORIES = ["Severity", "New", "Advisory", "Title", "CVEs", "CVSS", "Published"]
-ADVISORIES += ["Updated", "Software", "Version", "Devices", "First fixed", "Link"]
+ADVISORIES += ["Updated", "Software", "Version", "Devices", *VERDICTS]
+ADVISORIES += ["First fixed", "Link"]
 
 
 def software(text):
@@ -46,11 +52,72 @@ def read_device(device):
         return access, None
     try:
         session = audit.Session(connection, ALLOWED)
-        return "OK", (*software(session.show(audit.VERSION) or ""), session.clock)
+        version = session.show(audit.VERSION) or ""
+        kind, release, model = software(version)
+        state = None
+        if release and kind != "nxos":
+            state = rules.State(kind, release, model, read_state(session), version)
+        return "OK", (kind, release, model, session.clock, state)
     except Exception:
         return "Session interrupted", None
     finally:
         connection.disconnect()
+
+
+def read_state(session):
+    """{command: output}. The output stays in memory and is never saved."""
+    outputs = {}
+    for command in rules.COMMANDS:
+        try:
+            output = session.show(command)
+        except Exception:
+            break  # A late answer could be mistaken for the next command's.
+        outputs[command] = "" if output is None and session.unsupported else output
+        if command == rules.CONFIG and not output:
+            break
+    return outputs
+
+
+def release_key(version):
+    """Sort key for versions such as 17.9.4a and 15.2(7)E12."""
+    return [
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in re.findall(r"\d+|[a-z]+", version.lower())
+    ]
+
+
+def train(version):
+    """Releases that upgrade within one train: 17.9 or 15.2(7)E."""
+    match = re.match(r"\d+\.\d+(?:\(\d+[a-z]*\)[a-z]+)?", version, re.I)
+    return re.sub(r"(\d)[a-z]\)", r"\1)", match[0]).lower() if match else version
+
+
+def fix_for(version, fixes):
+    """The nearest fixed release: in the same train when Cisco lists one, else later."""
+    fixes = [f for f in fixes or [] if f and f != "NA"]
+    fixes = [f for f in fixes if release_key(f) > release_key(version)]
+    same = [f for f in fixes if train(f) == train(version)]
+    return min(same or fixes, key=release_key, default="")
+
+
+def assess(details, items):
+    """[(verdict, reason, advisory)] for one device."""
+    kind, _, _, _, state = details
+    findings = []
+    for item in items:
+        if state and state.config:
+            verdict, reason = rules.judge(
+                text(item.get("advisoryId")), text(item.get("advisoryTitle")), state
+            )
+        else:
+            verdict = NOT_COMPARED
+            reason = (
+                "Configuration is compared on IOS and IOS XE only"
+                if kind == "nxos"
+                else "The configuration was not read completely"
+            )
+        findings.append((verdict, reason, item))
+    return findings
 
 
 class Cisco:
@@ -142,17 +209,61 @@ def run(config, out, result, map_devices, record):
         known = json.loads(saved.read_text(encoding="utf8"))
     except (OSError, ValueError):
         known = {}
-    rows, counts, fresh = [], {}, set()
+    rank = {severity: i for i, severity in enumerate(SEVERITIES)}
+    order = {verdict: i for i, verdict in enumerate((*VERDICTS[:2], NOT_COMPARED))}
+    devices, findings, results = [], [], {}
+    totals = Counter()
+    for device, access, details in readings:
+        kind, version, model, clock, state = details or ("", "", "", "", None)
+        items = found.get((kind, version))
+        row = [device["hostname"], device["ip"], access, model, kind, version]
+        if not details or items is None:
+            devices.append(
+                [*row, "Not checked" if details else ""] + [""] * 8 + [clock]
+            )
+            continue
+        assessed = assess(details, items)
+        compared = bool(state and state.config)
+        verdicts = Counter(verdict for verdict, _, _ in assessed)
+        # Without a configuration, every advisory of the version counts.
+        counted = rules.AFFECTED if compared else NOT_COMPARED
+        severities = Counter(i.get("sir") for v, _, i in assessed if v == counted)
+        totals.update({s: 1 for s in SEVERITIES[:2] if severities[s]})
+        totals["compared"] += compared
+        open_items = [i for v, _, i in assessed if v != rules.CLEAR]
+        fixes = [fix_for(version, i.get("firstFixed")) for i in open_items]
+        fixed = max(filter(None, fixes), key=release_key, default="")
+        if fixed and "" in fixes:
+            fixed += f" ({fixes.count('')} without a listed fix)"
+        devices.append(
+            [*row, "Advisories listed" if items else "None listed by Cisco"]
+            + ["Compared" if compared else "Not compared"]
+            + [verdicts[v] if compared else "" for v in VERDICTS]
+            + [severities[s] for s in SEVERITIES[:3]]
+            + [fixed, clock]
+        )
+        for verdict, reason, item in assessed:
+            identifier = text(item.get("advisoryId"))
+            results.setdefault((kind, version, identifier), Counter())[verdict] += 1
+            findings.append(
+                [device["hostname"], device["ip"], model, version]
+                + [text(item.get("sir")), verdict, reason, identifier]
+                + [text(item.get("advisoryTitle")), text(item.get("firstFixed"))]
+                + [text(item.get("publicationUrl"))]
+            )
+    findings.sort(key=lambda r: (order.get(r[5], 9), rank.get(r[4], 9)))
+
+    rows, fresh = [], set()
     for (kind, version), items in found.items():
         name = f"{kind} {version}"
         if items is None:
             continue
-        counts[kind, version] = Counter(item.get("sir") for item in items)
         for item in items:
             identifier = text(item.get("advisoryId"))
             new = name in known and identifier not in known[name]
             if new:
                 fresh.add(identifier)
+            verdicts = results[kind, version, identifier]
             rows.append(
                 [
                     text(item.get("sir")),
@@ -166,46 +277,31 @@ def run(config, out, result, map_devices, record):
                     kind,
                     version,
                     versions[kind, version],
+                    *(verdicts[v] for v in VERDICTS),
                     text(item.get("firstFixed")),
                     text(item.get("publicationUrl")),
                 ]
             )
         known[name] = [text(item.get("advisoryId")) for item in items]
-    rank = {severity: i for i, severity in enumerate(SEVERITIES)}
     rows.sort(key=lambda r: r[7], reverse=True)
     rows.sort(key=lambda r: (rank.get(r[0], 9), not r[1]))
 
-    devices = []
-    for device, access, details in readings:
-        kind, version, model, clock = details or ("", "", "", "")
-        count = counts.get((kind, version))
-        lookup_state = ""
-        if details:
-            lookup_state = (
-                "Not checked"
-                if count is None
-                else "Advisories listed" if count else "None listed by Cisco"
-            )
-        devices.append(
-            [device["hostname"], device["ip"], access, model, kind, version]
-            + [lookup_state]
-            + [count[s] if count is not None else "" for s in SEVERITIES[:3]]
-            + [clock]
-        )
-    affected = [counts.get(details[:2]) or {} for _, _, details in readings if details]
     result["metrics"] = {
         "versions": len(versions),
-        "versions checked": len(counts),
-        "devices with critical": sum(bool(c.get("Critical")) for c in affected),
-        "devices with high": sum(bool(c.get("High")) for c in affected),
+        "versions checked": sum(items is not None for items in found.values()),
+        "configurations compared": totals["compared"],
+        "devices with critical": totals["Critical"],
+        "devices with high": totals["High"],
         "new advisories": len(fresh),
     }
     result["warnings"] = warnings
     book = Workbook()
     book.remove(book.active)
+    if findings:
+        audit.add_sheet(book, "Findings", FINDINGS, findings)
+    audit.add_sheet(book, "Devices", DEVICES, devices)
     if rows:
         audit.add_sheet(book, "Advisories", ADVISORIES, rows)
-    audit.add_sheet(book, "Devices", DEVICES, devices)
     book.save(out / "security-advisories.xlsx")
     temporary = saved.with_suffix(".tmp")
     temporary.write_text(json.dumps(known), encoding="utf8")

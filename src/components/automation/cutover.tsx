@@ -11,11 +11,11 @@ type Mode = 'rollback' | 'rollout'
 const modes: Record<Mode, { label: string; text: string }> = {
   rollback: {
     label: 'Rollback to router',
-    text: 'Turns the user VLANs on at the router, then shuts the SD-WAN trunk. The configuration is not saved, so a reload returns to the previous state.',
+    text: 'Turns the user VLANs and other VLANs with clients on at the router, then shuts the SD-WAN trunk. The configuration is not saved, so a reload returns to the previous state.',
   },
   rollout: {
     label: 'Rollout to SD-WAN',
-    text: 'Turns the SD-WAN trunk on, waits for its link, then shuts the user VLANs at the router. The configuration is saved on each changed device.',
+    text: 'Turns the SD-WAN trunk on, waits for its link, then shuts the user VLANs and any VLAN the last rollback turned on. The configuration is saved on each changed device.',
   },
 }
 
@@ -32,6 +32,7 @@ function Steps({ steps }: { steps: CutoverStep[] }) {
           <code>
             {step.name}: {step.command}
           </code>
+          {step.reason && <span className="text-muted-foreground">{step.reason}</span>}
           {step.status && (
             <span
               className={step.status === 'Done' ? 'text-[var(--success-text)]' : 'text-destructive'}

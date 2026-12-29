@@ -107,6 +107,7 @@ class Session:
         self.allowed = allowed
         self.clock_command = clock
         self.clock = ""
+        self.unsupported = False
 
     def show(self, command):
         """Command output, or None when the device rejects it."""
@@ -120,10 +121,18 @@ class Session:
         )
         self.clock = found[1].strip() if found else self.clock
         rejected = re.search(
-            r"^\s*%.*(?:invalid|incomplete|ambiguous|unrecognized|authoriz)"
+            r"^\s*%.*(?:invalid|incomplete|ambiguous|unrecognized|unknown command|authoriz)"
             r"|^(?:command )?authorization failed|^permission denied|^incorrect usage",
             text,
             re.I | re.M,
+        )
+        # The device lacks the command, as opposed to refusing it to this account.
+        self.unsupported = bool(
+            re.search(
+                r"^\s*%.*(?:invalid input|incomplete|ambiguous|unrecognized|unknown command)",
+                text,
+                re.I | re.M,
+            )
         )
         return None if rejected else text
 

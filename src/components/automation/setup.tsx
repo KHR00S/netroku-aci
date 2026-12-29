@@ -16,11 +16,11 @@ const INVENTORY_HELP: Record<string, string> = {
   'branch-discovery':
     'List branch routers to find the switches behind them, and head-office devices to record. Each router account also signs in to its switches. Only show commands run.',
   cutover:
-    'List one router and every switch for each site. Use the role router or switch. Saving and checking never change a device.',
+    'List one router for each site with the role router. The check finds its switches and signs in to them with the router account. Add a switch row only when it needs another account. Saving and checking never change a device.',
   'security-advisories':
-    'Upload the devices whose software versions you want to check. Only show version runs. Cisco receives the software type and version, never a hostname or address.',
+    'Upload the devices whose software versions you want to check. Only show commands run, and the configuration they return is compared in memory and never saved. Cisco receives the software type and version only.',
   'wlc-checklist':
-    'Upload the wireless controllers. Use cisco_xe for Catalyst 9800 and cisco_wlc for AireOS. Only show commands run.',
+    'Upload the wireless controllers. Use cisco_xe for Catalyst 9800 and cisco_wlc for AireOS. The account signs in to the web page for screenshots and to the command line for show commands.',
 }
 
 export function Setup({

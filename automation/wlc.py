@@ -1,38 +1,37 @@
-"""Daily wireless controller checklist: read-only evidence in a Word document."""
+"""Daily wireless controller checklist: web page screenshots in a Word document.
+
+The same run reads clients, access points and redundancy with show commands.
+"""
 
 import ipaddress
 import re
 import tempfile
 from collections import Counter
 from datetime import datetime
-from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from docx import Document
-from docx.shared import Inches
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
 from openpyxl import Workbook
-from PIL import Image
 
 import audit
-from pm.capture import evidence_image
+import wlc_web
+from settings import ZONE
 
 CLIENTS = "show wireless client summary detail ipv4"
 EXCLUDED = "show wireless exclusionlist"
-# (title in the document, command) for each platform.
 CHECKS = {
-    "cisco_xe": [
-        ("Access points", "show ap summary"),
-        ("Clients", "show wireless client summary"),
-        ("AP join statistics", "show wireless stats ap join summary"),
-        ("Fabric and map server", "show wireless fabric summary"),
-        ("Redundancy (SSO)", "show redundancy states"),
-    ],
-    "cisco_wlc": [
-        ("Access points", "show ap summary"),
-        ("Clients", "show client summary"),
-        ("AP join statistics", "show ap join stats summary all"),
-        ("Fabric and map server", "show fabric summary"),
-        ("Redundancy (SSO)", "show redundancy summary"),
-    ],
+    "cisco_xe": {
+        "Access points": "show ap summary",
+        "Clients": "show wireless client summary",
+        "Redundancy": "show redundancy states",
+    },
+    "cisco_wlc": {
+        "Access points": "show ap summary",
+        "Clients": "show client summary",
+        "Redundancy": "show redundancy summary",
+    },
 }
 SUMMARY = [
     "Hostname",
@@ -43,10 +42,9 @@ SUMMARY = [
     "Clients with issues",
 ]
 SUMMARY += ["Excluded clients", "Redundancy", "Not available", "Controller clock"]
+SUMMARY += ["Screenshots", "Screenshot problem"]
 ISSUES = ["Hostname", "IP", "Client MAC", "Client IP", "SSID", "AP", "State", "Issue"]
 MAC = re.compile(r"^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b", re.I)
-PIXELS_PER_INCH = 190
-MAX_LINES = 48  # One readable image on an A4 page.
 
 
 def table(text, first):
@@ -90,7 +88,7 @@ def redundancy(text):
     if text is None:
         return "Not available"
     peer = re.search(r"peer state\s*[=.]+\s*(?:\d+\s*-\s*)?(.+)", text, re.I)
-    return peer[1].strip() if peer else "Review the evidence"
+    return peer[1].strip() if peer else "Not recognized"
 
 
 def read_controller(device):
@@ -102,18 +100,13 @@ def read_controller(device):
         clock = "show time" if aireos else audit.CLOCK
         checks = CHECKS[device["device_type"]]
         extra = [] if aireos else [CLIENTS, EXCLUDED]
-        session = audit.Session(
-            connection, {clock, *extra, *(command for _, command in checks)}, clock
-        )
-        evidence, replies = [], {}
-        for title, command in checks:
-            replies[title] = session.show(command)
-            evidence.append((title, command, replies[title], session.clock))
+        session = audit.Session(connection, {clock, *extra, *checks.values()}, clock)
+        replies = {title: session.show(command) for title, command in checks.items()}
         found = {
-            "evidence": evidence,
+            "missing": [title for title, text in replies.items() if text is None],
             "aps": total(replies["Access points"], r"number of APs"),
             "clients": total(replies["Clients"], r"number of clients"),
-            "redundancy": redundancy(replies["Redundancy (SSO)"]),
+            "redundancy": redundancy(replies["Redundancy"]),
             "issues": [],
             "excluded": "",
         }
@@ -135,67 +128,82 @@ def read_controller(device):
         connection.disconnect()
 
 
-def add_evidence(document, folder, name, title, command, text, clock):
-    document.add_heading(title, 2)
-    if text is None:
-        document.add_paragraph("This controller does not support the command.")
-        return
-    lines = text.strip().splitlines()
-    shown = lines[:MAX_LINES]
-    path = Path(folder) / "evidence.png"
-    evidence_image(
-        "\n".join(
-            [
-                f"{name}#{command}",
-                *shown,
-                "",
-                f"{name}#show clock",
-                clock or "Not reported",
-            ]
-        ),
-        path,
-    )
-    # Same text size in every image, unless the page is too small for it.
-    with Image.open(path) as image:
-        width, height = image.size
-    size = min(1 / PIXELS_PER_INCH, 6.5 / width, 8.3 / height)
-    document.add_picture(str(path), width=Inches(width * size))
-    if len(lines) > len(shown):
-        document.add_paragraph(f"First {len(shown)} of {len(lines)} lines.")
+def aireos_issues(rows):
+    """(issues, excluded clients) from the client table of the AireOS web page."""
+    issues, excluded = [], 0
+    for mac, ip, ap, _, ssid, _, _, status, authenticated, *_ in rows:
+        row = {"MAC Address": mac, "IP Address": ip, "SSID": ssid, "AP Name": ap}
+        found = [issue] if (issue := client_issue(row)) else []
+        if status.lower() == "excluded":
+            excluded += 1
+        elif status.lower() != "associated":
+            found.append("Status " + status)
+        if authenticated.lower() == "no":
+            found.append("Not authenticated")
+        if found:
+            issues.append(({**row, "State": status}, "; ".join(found)))
+    return issues, excluded
+
+
+def new_document():
+    document = Document()
+    for section in document.sections:
+        section.page_width, section.page_height = Inches(8.5), Inches(11)
+        for side in ("left", "right", "top", "bottom"):
+            setattr(section, side + "_margin", Inches(1))
+    for name, size, before, after, color in (
+        ("Normal", 11, 0, 0, None),
+        ("Heading 1", 20, 20, 6, "000000"),
+        ("Heading 3", 14, 16, 4, "434343"),
+    ):
+        style = document.styles[name]
+        fonts = style.element.get_or_add_rPr().get_or_add_rFonts()
+        for key in list(fonts.attrib):
+            del fonts.attrib[key]
+        for key in ("ascii", "hAnsi", "cs", "eastAsia"):
+            fonts.set(qn("w:" + key), "Arial")
+        style.font.size = Pt(size)
+        style.paragraph_format.space_before = Pt(before)
+        style.paragraph_format.space_after = Pt(after)
+        style.paragraph_format.line_spacing = 1.15
+        if color:
+            style.font.color.rgb = RGBColor.from_string(color)
+    return document
 
 
 def run(config, out, result, map_devices, record):
-    now = datetime.now()
-    document = Document()
-    for section in document.sections:
-        section.left_margin = section.right_margin = Inches(0.9)
-    document.add_heading("WLC Daily Checklist", 0)
-    document.add_paragraph(now.strftime("%d %B %Y, %H:%M"))
-    overview = document.add_table(rows=1, cols=5, style="Light Grid Accent 1")
-    for cell, title in zip(
-        overview.rows[0].cells, ("Controller", "Access", "APs", "Clients", "Redundancy")
-    ):
-        cell.text = title
+    devices = config["devices"]["Controllers"]
+    workers = config["workers"]["Controllers"]
+    now = datetime.now(ZoneInfo(ZONE))
+    document = new_document()
     summary, issues, states = [], [], Counter()
     with tempfile.TemporaryDirectory() as folder:
-        for device, outcome in map_devices(
-            config["devices"]["Controllers"],
-            config["workers"]["Controllers"],
-            read_controller,
-        ):
+        # One after the other: AireOS slows down with a web and a CLI session at once.
+        pages = wlc_web.screenshots(devices, workers, folder)
+        readings = map_devices(devices, workers, read_controller)
+        for number, ((device, outcome), page) in enumerate(zip(readings, pages), 1):
             access, found = outcome or ("Session interrupted", {})
-            name = device["hostname"]
-            record(result, "Controllers", device, access == "OK")
-            missing = [t for t, _, text, _ in found.get("evidence", []) if text is None]
+            name, shots, error = device["hostname"], page["shots"], page["error"]
+            if found and page["clients"] is not None:
+                found["issues"], found["excluded"] = aireos_issues(page["clients"])
+            record(result, "Controllers", device, access == "OK" and not error)
+            missing = list(found.get("missing", []))
+            if (
+                found
+                and device["device_type"] == "cisco_wlc"
+                and page["clients"] is None
+            ):
+                missing.append("Client details")
             summary.append(
                 [name, device["ip"], access]
                 + [found.get("aps", ""), found.get("clients", "")]
                 + [len(found["issues"]) if found else "", found.get("excluded", "")]
                 + [found.get("redundancy", ""), ", ".join(missing)]
-                + [found.get("clock", "")]
+                + [found.get("clock", ""), len(shots), error]
             )
             states["aps"] += found.get("aps") or 0
             states["clients"] += found.get("clients") or 0
+            states["screenshots"] += len(shots)
             for row, issue in found.get("issues", []):
                 issues.append(
                     [name, device["ip"], row.get("MAC Address", "")]
@@ -205,29 +213,21 @@ def run(config, out, result, map_devices, record):
                     ]
                     + [issue]
                 )
-            for cell, value in zip(
-                overview.add_row().cells,
-                (
-                    f"{name} ({device['ip']})",
-                    access,
-                    found.get("aps", ""),
-                    found.get("clients", ""),
-                    found.get("redundancy", ""),
-                ),
-            ):
-                cell.text = str(value)
-            document.add_page_break()
-            document.add_heading(f"{name} ({device['ip']})", 1)
-            if access != "OK":
-                document.add_paragraph(f"No evidence was collected: {access}.")
-            for item in found.get("evidence", []):
-                add_evidence(document, folder, name, *item)
+            document.add_heading(f"{number}. {name} ({device['ip']})", 1)
+            for title, path in shots:
+                document.add_heading(title, 3)
+                document.add_picture(str(path), width=Inches(6.2))
+            if error:
+                text = f"Not captured automatically: {error}."
+                document.add_paragraph().add_run(text).bold = True
+        # The images are embedded, so save before their folder is removed.
+        document.save(out / f"Daily Checklist WLC - {now:%d_%m_%Y}.docx")
     result["metrics"] = {
+        "screenshots": states["screenshots"],
         "access points": states["aps"],
         "clients": states["clients"],
         "clients with issues": len(issues),
     }
-    document.save(out / f"wlc-checklist-{now:%Y-%m-%d}.docx")
     book = Workbook()
     book.remove(book.active)
     audit.add_sheet(book, "Summary", SUMMARY, summary)

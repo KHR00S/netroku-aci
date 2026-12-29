@@ -69,6 +69,19 @@ OPTIONS = {
         ),
         field("protected", "Protected VLANs", "vlans", "VLANs that must never change."),
         field(
+            "clients",
+            "Clients that keep a VLAN on",
+            "count",
+            "A rollback also turns on any other router VLAN with more clients than this. Leave blank to change user VLANs only.",
+            "5",
+        ),
+        field(
+            "hosts",
+            "Switch address range",
+            "octets",
+            "Last octets used by switches, such as 65-80. Finds switches that CDP does not show. Leave blank to use CDP only.",
+        ),
+        field(
             "keywords",
             "SD-WAN trunk keywords",
             "words",
@@ -109,6 +122,11 @@ def parse(kind, text):
         return [str(ipaddress.IPv4Network(item)) for item in items(text)]
     if kind == "vlans":
         return numbers(text, 1, 4094)
+    if kind == "count":
+        found = numbers(text, 1, 999)
+        if len(found) > 1:
+            raise ValueError
+        return found
     if kind == "octets":
         return numbers(text, 1, 254)
     if kind == "ouis":

@@ -78,7 +78,7 @@ class Device:
                     f"{name[:2]}{re.search(r'[0-9].*', name)[0]}   {status}   {protocol}"
                 )
             return "\n".join(rows)
-        return self.replies[command]
+        return self.replies.get(command, "")
 
     def send_config_set(self, commands, **_):
         self.sent.append(tuple(commands))
@@ -174,7 +174,6 @@ def test_check_never_changes_a_device(lab):
         ("GigabitEthernet1/0/2", "shutdown"),
     ]
     assert branch["plans"]["rollout"] == []
-    assert any("Vlan50 is shut" in note for note in branch["notes"])
     for device in devices.values():
         assert device.changes() == [] and not device.saved
         assert device.sent[1::2] == [audit.CLOCK] * (len(device.sent) // 2)
@@ -245,6 +244,8 @@ def test_unclear_branches_are_blocked(lab):
     devices, run = lab
     router, switch = devices.values()
     good = switch.config
+    changes = "is shut and has too few clients"
+    assert any("Vlan50 " + changes in note for note in run()["notes"])
 
     def blocked(config=good, **replies):
         switch.config = config
@@ -271,11 +272,124 @@ def test_unclear_branches_are_blocked(lab):
     assert "another Cisco device" in blocked(
         **{cutover.CDP: neighbor.format("192.0.2.65")}
     )
-    assert "not in the inventory" in blocked(
+    # A neighbor switch that cannot be read could hold another trunk.
+    assert "192.0.2.67): Unreachable" in blocked(
         **{cutover.CDP: neighbor.format("192.0.2.67")}
     )
     del devices["192.0.2.66"]
     assert "Unreachable" in " ".join(run()["blocked"])
+
+
+MAC = " {}  0000.5e00.53{:02x}  DYNAMIC  {}\n"
+
+
+def test_switches_are_found_from_the_router(lab):
+    devices, run = lab
+    router, switch = devices.values()
+    listed = run.config["devices"]["Devices"]
+    listed[:] = listed[:1]
+    run.config["options"]["hosts"] = [66, 67, 68, 70]
+    arp = "Internet  192.0.2.{}   {}   0000.5e00.5301  ARPA   Vlan1\n"
+    router.replies[cutover.ARP] = (
+        arp.format(65, "-") + arp.format(66, 5) + arp.format(70, 1) + arp.format(90, 1)
+    )
+    # A second switch behind the first one, seen there only.
+    devices["192.0.2.67"] = Device("SW-EAST-2", SWITCH.split("interface")[0] + PORT)
+    switch.replies[cutover.CDP] = (
+        "-----\nDevice ID: SW-EAST-2\n  IP address: 192.0.2.67\n"
+        "Platform: cisco X,  Capabilities: Switch IGMP\n"
+        "Interface: GigabitEthernet1/0/5,  Port ID (outgoing port): Gi1/0/1\n"
+    )
+    branch = run()
+    assert branch["ready"], branch["blocked"]
+    assert [(d["ip"], d["found"]) for d in branch["devices"]] == [
+        ("192.0.2.65", ""),
+        ("192.0.2.66", "ARP"),
+        ("192.0.2.67", "CDP"),
+    ]
+    assert "192.0.2.70 was skipped: Unreachable" in branch["notes"]
+    assert not any("192.0.2.90" in note for note in branch["notes"])
+    assert run("rollback")["outcome"].startswith("Completed")
+    assert switch.changes() == [("interface GigabitEthernet1/0/2", "shutdown")]
+    # The new switch cannot be read any more, so the reviewed plan no longer holds.
+    assert run()["ready"]
+    del devices["192.0.2.67"]
+    assert not run()["ready"]
+
+
+PORT = """interface GigabitEthernet1/0/1
+ switchport mode trunk
+line con 0
+"""
+
+
+def test_a_second_address_of_a_switch_is_not_another_switch(lab):
+    devices, run = lab
+    router, switch = devices.values()
+    run.config["options"]["hosts"] = [66, 67]
+    switch.config = switch.config.replace(
+        "line con 0",
+        "interface Vlan1\n ip address 192.0.2.66 255.255.255.0\n"
+        "interface Vlan9\n ip address 192.0.2.67 255.255.255.0\nline con 0",
+    )
+    devices["192.0.2.67"] = switch
+    router.replies[cutover.ARP] = "Internet  192.0.2.67  5  0000.5e00.5301  ARPA\n"
+    branch = run()
+    assert branch["ready"] and len(branch["devices"]) == 2
+
+
+def test_ports_are_scanned_when_the_router_shows_nothing(lab, monkeypatch):
+    _, run = lab
+    listed = run.config["devices"]["Devices"]
+    listed[:] = listed[:1]
+    run.config["options"]["hosts"] = [66, 68]
+    monkeypatch.setattr(cutover, "port_open", lambda ip: ip.endswith(".66"))
+    branch = run()
+    assert branch["ready"] and branch["devices"][1]["found"] == "scan"
+
+
+def test_vlans_with_clients_follow_the_rollback(lab):
+    devices, run = lab
+    router, switch = devices.values()
+    names = lambda plan: [s["name"] for s in plan]  # noqa: E731
+    busy = "".join(MAC.format(50, n, f"Gi1/0/{n + 10}") for n in range(6))
+    busy += "".join(MAC.format(33, n + 32, "Gi1/0/20") for n in range(9))
+    trunk = "".join(MAC.format(51, n + 64, "Gi1/0/3") for n in range(9))
+    switch.replies[cutover.MACS] = busy.split("\n", 1)[1] + trunk
+    assert "Vlan50" not in names(run()["plans"]["rollback"])  # Five is not enough.
+    switch.replies[cutover.MACS] = busy + trunk
+    plan = run()["plans"]["rollback"]
+    assert names(plan) == ["Vlan30", "Vlan32", "Vlan50", "GigabitEthernet1/0/2"]
+    assert plan[2]["reason"] == "6 clients"
+    switch.replies[cutover.MACS] = ""  # Remembered from the earlier check.
+    assert run("rollback")["outcome"].startswith("Completed")
+    assert ("interface Vlan50", "no shutdown") in router.changes()
+    plan = run()["plans"]["rollout"]
+    assert names(plan) == ["GigabitEthernet1/0/2", "Vlan30", "Vlan32", "Vlan50"]
+    assert run("rollout")["outcome"] == "Completed and saved"
+    assert router.changes()[-1] == ("interface Vlan50", "shutdown")
+    # Turned on by hand, so a rollout leaves it alone.
+    router.config = router.config.replace(
+        "interface Vlan50\n ip address 192.0.2.129 255.255.255.224\n shutdown",
+        "interface Vlan50\n ip address 192.0.2.129 255.255.255.224",
+    )
+    branch = run("rollback")
+    assert "Vlan50" not in names(branch["steps"])
+    assert "Vlan50" not in names(run()["plans"]["rollout"])
+    assert not any("Vlan33" in c[0] for c in router.changes())
+
+
+def test_last_rollback_tells_shut_trunks_apart(lab):
+    devices, run = lab
+    switch = devices["192.0.2.66"]
+    assert run("rollback")["outcome"].startswith("Completed")
+    switch.config = switch.config.replace(
+        "TRUNK ROUTER\n switchport mode trunk\n",
+        "SDWAN SPARE\n switchport mode trunk\n shutdown\n",
+    )
+    branch = run()
+    assert branch["ready"]
+    assert branch["plans"]["rollout"][0]["name"] == "GigabitEthernet1/0/2"
 
 
 def test_trunk_found_by_mac_is_remembered(lab):

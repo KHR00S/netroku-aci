@@ -5,9 +5,16 @@ import requests
 from openpyxl import load_workbook
 
 import advisories
+import advisory_rules as rules
 import audit
 import collectors
 
+CONFIG = """hostname R1
+no ip http server
+no ip http secure-server
+snmp-server community example-community RO
+end
+"""
 XE = """Cisco IOS XE Software, Version 17.09.04a
 cisco C1111-8P (1RU) processor with 1450000K/6147K bytes of memory.
 """
@@ -27,9 +34,14 @@ def test_software_versions():
 
 
 class Device:
+    config = CONFIG
+
     def send_command(self, command, **_):
         assert command in advisories.ALLOWED
-        return XE if command == audit.VERSION else "10:15:30.123 UTC Mon Jan 5 2026"
+        if command == audit.CLOCK:
+            return "10:15:30.123 UTC Mon Jan 5 2026"
+        replies = {audit.VERSION: XE, rules.CONFIG: self.config}
+        return replies.get(command, "% Invalid input detected at '^' marker.")
 
     def enable(self):
         pass
@@ -105,24 +117,71 @@ def run(tmp_path, monkeypatch):
     return go
 
 
+def table(book, sheet):
+    header, *rows = book[sheet].values
+    return [dict(zip(header, row)) for row in rows]
+
+
 def test_advisories_and_new_ones(run):
     first = Response(200, {"advisories": [advisory("cisco-sa-one", "High")]})
     result, book, calls = run("1", first)
     assert result["status"] == "partial" and result["warnings"] == []
     assert calls[0][1]["version"] == "17.9.4a" and "192.0.2" not in str(calls)
-    assert result["metrics"]["devices with high"] == 1
     assert result["metrics"]["new advisories"] == 0
     both = [advisory("cisco-sa-one", "High"), advisory("cisco-sa-two", "Critical")]
     result, book, _ = run("2", Response(200, {"advisories": both}))
-    rows = list(book["Advisories"].values)
-    assert rows[1][:3] == ("Critical", "New", "cisco-sa-two")
-    assert rows[1][4] == "CVE-2026-0001"
+    newest = table(book, "Advisories")[0]
+    assert (newest["Severity"], newest["New"]) == ("Critical", "New")
+    assert newest["Advisory"] == "cisco-sa-two" and newest["CVEs"] == "CVE-2026-0001"
     assert result["metrics"]["new advisories"] == 1
+
+
+def test_configuration_decides_the_result(run, monkeypatch, tmp_path):
+    items = [
+        advisory("cisco-sa-webui-dos-qdc7qx3", "Critical"),
+        advisory("cisco-sa-snmp-x4LPhte", "High"),
+        advisory("cisco-sa-not-known-yet", "High"),
+        {
+            **advisory("cisco-sa-wlc", "High"),
+            "advisoryTitle": "Cisco IOS XE Wireless Controller Software Vulnerability",
+        },
+    ]
+    answer = Response(200, {"advisories": items})
+    result, book, _ = run("1", answer)
+    verdicts = {r["Advisory"][9:]: r["Result"] for r in table(book, "Findings")}
+    assert verdicts == {
+        "webui-dos-qdc7qx3": rules.CLEAR,
+        "snmp-x4LPhte": rules.AFFECTED,
+        "not-known-yet": rules.REVIEW,
+        "wlc": rules.CLEAR,
+    }
+    device = table(book, "Devices")[0]
+    assert [device[v] for v in advisories.VERDICTS] == [1, 1, 2]
+    assert (device["Critical"], device["High"]) == (0, 1)
+    assert device["Fixed from"] == "17.9.5"
+    assert result["metrics"]["configurations compared"] == 1
+    saved = [p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()]
+    assert not any(b"example-community" in data for data in saved)
+
+    # A cut-off configuration proves nothing, so every advisory of the version counts.
+    monkeypatch.setattr(Device, "config", CONFIG.replace("end\n", ""))
+    result, book, _ = run("2", answer)
+    device = table(book, "Devices")[0]
+    assert device["Configuration"] == "Not compared" and device["High"] == 3
+    assert {r["Result"] for r in table(book, "Findings")} == {advisories.NOT_COMPARED}
+
+
+def test_nearest_fixed_release():
+    fix = advisories.fix_for
+    assert fix("17.9.4a", ["17.12.1", "17.9.5", "17.9.10"]) == "17.9.5"
+    assert fix("17.9.4a", ["17.6.8", "17.15.1", "17.12.4"]) == "17.12.4"
+    assert fix("15.2(7)E3", ["15.2(8)E1", "15.2(7)E12"]) == "15.2(7)E12"
+    assert fix("17.9.4a", ["17.6.8"]) == fix("17.9.4a", None) == ""
 
 
 def test_missing_data_is_not_reported_as_safe(run):
     def state(book):
-        return [r[6] for r in book["Devices"].values][1]
+        return table(book, "Devices")[0]["Lookup"]
 
     result, book, _ = run("1", Response(404, {}))
     assert state(book) == "None listed by Cisco"

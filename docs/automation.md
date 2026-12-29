@@ -86,26 +86,43 @@ Upload branch routers under **Routers** and head-office devices under **Head off
 
 Cutover moves a branch between SD-WAN and its router by shutting or enabling interfaces. **Changes are off by default.** Checks work without them. To allow changes, set `AUTOMATION_CUTOVER=enabled` for the worker and restart it.
 
-1. Upload one `router` row and every `switch` row for each site. Under **Branch rules**, enter the user VLANs, the handoff VLAN, protected VLANs, and the words or MAC prefixes that identify the SD-WAN trunk.
-2. Choose **Run check**. It reads each device and shows the current position and the exact steps for both directions. A branch is blocked when a device cannot be read, the trunk cannot be identified, or a switch neighbor is missing from the inventory.
+1. Upload one `router` row for each site. Under **Branch rules**, enter the user VLANs, the handoff VLAN, protected VLANs, and the words or MAC prefixes that identify the SD-WAN trunk. Add a `switch` row only for a switch that needs another account.
+2. Choose **Run check**. It finds the switches, reads each device and shows the current position and the exact steps for both directions. A branch is blocked when a listed device or a CDP switch neighbor cannot be read, or when the trunk cannot be identified.
 3. Choose a direction, select branches, confirm the review and type the phrase shown. Only the latest check can be used, for up to 60 minutes.
 
 | Direction | Steps | Saved on the device |
 | --- | --- | --- |
-| Rollback to router | Enable user VLANs, then shut the SD-WAN trunk | No |
-| Rollout to SD-WAN | Enable the trunk, wait for its link, then shut user VLANs | Yes |
+| Rollback to router | Enable user VLANs and other VLANs with clients, then shut the SD-WAN trunk | No |
+| Rollout to SD-WAN | Enable the trunk, wait for its link, then shut user VLANs and any VLAN the last rollback enabled | Yes |
+
+**Switches.** The check looks for switches on the router's /24 through CDP and, for the last octets under **Switch address range**, the ARP table. If both show nothing, it tries port 22 on that range. It signs in with the router's account. An address found only through ARP or port 22 that cannot be read is skipped and noted, because it may not be a switch.
+
+**Other VLANs.** A rollback also enables a shut router VLAN when more clients than **Clients that keep a VLAN on** use it, counted from MAC addresses on access ports now or in the last 30 days. The plan shows the count. The next rollout shuts only the VLANs that the rollback enabled. Leave the field blank to change user VLANs only.
 
 Every device in a branch is read again before the first change. The branch is left unchanged if anything differs from the check. A failed step stops that branch, and earlier steps are not undone, so review its result before continuing. Protected and handoff VLANs and the management interface are never changed. The run records who requested it. Cutover cannot be scheduled.
 
 ## Security Advisories
 
-The worker reads `show version` from each device and looks up its software version in the Cisco PSIRT openVuln API. Create an application at `apiconsole.cisco.com`, then enter its client ID and secret under **Settings → Options**. The worker needs outbound HTTPS to `id.cisco.com` and `apix.cisco.com`. It sends only the software type and version.
+The worker reads each device and looks up its software version in the Cisco PSIRT openVuln API. Create an application at `apiconsole.cisco.com`, then enter its client ID and secret under **Settings → Options**. The worker needs outbound HTTPS to `id.cisco.com` and `apix.cisco.com`. It sends only the software type and version.
 
-Results match on version alone. They do not check whether the affected feature is configured, so review each advisory before planning work. A version that could not be looked up shows **Not checked**, never as clear. **New** marks advisories added since the last lookup of that version.
+On IOS and IOS XE, each advisory for the version is then compared with the running configuration and a few `show` commands. The output stays in memory and is not saved. **Findings** gives a result and a reason for every device and advisory:
+
+| Result | Meaning |
+| --- | --- |
+| Affected | Every condition in the advisory was found on the device |
+| Check manually | A condition cannot be proven, or the advisory has no rule yet |
+| Not affected | A required condition is absent, or the advisory covers other models |
+| Matches the version | The configuration was not compared, for example on NX-OS or when it could not be read completely |
+
+The rules are in `automation/advisory_rules.py`. **Critical**, **High** and **Medium** count affected advisories, or every advisory for the version when the configuration was not compared. **Fixed from** is the lowest release that fixes all open advisories. A version that could not be looked up shows **Not checked**, never as clear. **New** marks advisories added since the last lookup of that version.
 
 ## WLC Checklist
 
-The worker runs a fixed list of `show` commands on each wireless controller and builds a Word document with images of the output, followed by `show clock`. AireOS uses `show time`. `wlc-checklist.xlsx` summarizes access points, clients, redundancy and, on Catalyst 9800, clients without a working address. The evidence is command output, not screenshots of the controller's web page. Set a daily schedule under **Settings**.
+The worker opens the web page of each wireless controller in headless Chromium and builds a Word document with five screenshots per controller: dashboard, clients, AP join statistics, map server and redundancy. Each image carries its capture time. The client image also shows a real ping from the worker to one client in the list. A page that cannot be captured is stated in the document.
+
+`wlc-checklist.xlsx` summarizes access points, clients, redundancy, clients without a working address and excluded clients. These come from `show` commands, and from the client page on AireOS.
+
+The account must be able to sign in to both the web page and the command line. The worker needs HTTPS and SSH to each controller and does not verify the controller's certificate, which is normally self-signed. It opens monitoring pages only and presses nothing except login and **OK** or **Close** on notices. Chromium adds several hundred megabytes to the worker image. Set a daily schedule under **Settings**.
 
 ## Warehouse Stock
 

@@ -60,6 +60,8 @@ services:
 
   automation:
     build: ./automation
+    # Reaps the browser processes that WLC Checklist starts.
+    init: true
     restart: unless-stopped
     environment:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}

@@ -40,19 +40,19 @@ Upload branch routers and head-office devices. The worker finds the switches beh
 
 ## Cutover
 
-1. Upload the router and every switch for each site, then fill in **Branch rules**.
+1. Upload the router for each site, then fill in **Branch rules**. The check finds the switches and signs in with the router account.
 2. Select **Run check** and review the position and steps for each branch. A check never changes a device.
 3. If an operator has enabled changes on the server, choose a direction, select branches and type the confirmation phrase.
 
-**Rollback to router** is not saved on the devices. **Rollout to SD-WAN** is saved. A branch that no longer matches its check is left unchanged. If a step fails, that branch stops where it is. Review its result before trying again.
+**Rollback to router** also turns on other router VLANs that have clients, and is not saved on the devices. **Rollout to SD-WAN** shuts them again and is saved. A branch that no longer matches its check is left unchanged. If a step fails, that branch stops where it is. Review its result before trying again.
 
 ## Security Advisories
 
-Enter the Cisco API client ID and secret in **Settings**, upload devices and select **Run now**. Results match the software version only, so confirm that an affected feature is in use. **Not checked** means the lookup did not complete.
+Enter the Cisco API client ID and secret in **Settings**, upload devices and select **Run now**. Open **Findings** to see whether each advisory affects a device, needs a manual check or does not apply, with the reason. **Not checked** means the lookup did not complete.
 
 ## WLC Checklist
 
-Upload the wireless controllers and set a daily schedule. Each run produces a Word document with command evidence and a workbook that lists clients without a working address.
+Upload the wireless controllers and set a daily schedule. Each run produces a Word document with screenshots of each controller's web page and a workbook that lists clients without a working address.
 
 ## Health Check
 

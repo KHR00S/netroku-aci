@@ -4,23 +4,30 @@ Rollback turns the router's user VLAN interfaces on, then shuts the SD-WAN trunk
 never saves the configuration. Rollout does the reverse and saves it. Only `shutdown`
 and `no shutdown` are ever sent, and only for interfaces in the plan an administrator
 reviewed. A branch whose current state differs from that plan is left untouched.
+
+Switches are found from the router, so listing them is optional. A rollback also turns on
+other router VLANs that have clients, and the next rollout shuts only those again.
 """
 
 import hashlib
 import json
 import os
 import re
+import socket
+import threading
 import time
 
 from openpyxl import Workbook
 
 import audit
+import branches as directory
 
 CONFIG = "show running-config"
 LINKS = "show interfaces description"
 MACS = "show mac address-table dynamic"
 CDP = "show cdp neighbors detail"
-ALLOWED = {CONFIG, LINKS, MACS, CDP, audit.CLOCK}
+ARP = "show ip arp"
+ALLOWED = {CONFIG, LINKS, MACS, CDP, ARP, audit.CLOCK}
 MODES = ("rollback", "rollout")
 PHYSICAL = re.compile(
     r"(?:Fast|Gigabit|TenGigabit|TwoGigabit|FiveGigabit|TwentyFiveGig|FortyGigabit"
@@ -31,6 +38,7 @@ WAN = re.compile(r"(?<![A-Z])(MPLS|INET|INTERNET|LOOPBACK)(?![A-Z])")
 CHECK_MINUTES = 60
 LINK_SECONDS = 30
 REMEMBER_DAYS = 30
+DISCOVERY_ROUNDS = 4  # Switches can hang behind other switches.
 
 
 def enabled():
@@ -110,6 +118,22 @@ def macs(text):
     return found
 
 
+def clients(text, ports):
+    """{VLAN: number of client addresses} on ports that are not trunks."""
+    trunks = {key(p["name"]) for p in ports.values() if p["trunk"]}
+    found = {}
+    for vlan, mac, port in re.findall(
+        r"^[ *]*(\d+)\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})\s+dynamic\s+.*?(\S+)\s*$",
+        text,
+        re.M | re.I,
+    ):
+        # Port channels and the CPU never hold clients directly.
+        if re.match(r"(?:Gi|Fa|Te|Tw|Fi|Fo|Hu|Et|Ap)", port, re.I):
+            if key(port) not in trunks:
+                found.setdefault(int(vlan), set()).add(mac.lower())
+    return {vlan: len(addresses) for vlan, addresses in found.items()}
+
+
 def remembered(port, saved, owners):
     """A trunk found by MAC address earlier. A shut port no longer shows addresses."""
     return (
@@ -121,11 +145,12 @@ def remembered(port, saved, owners):
     )
 
 
-def find_trunks(ports, addresses, neighbors, options, listed, known):
+def find_trunks(ports, addresses, neighbors, options, switches, known):
     """(SD-WAN trunks, reasons a trunk needs a manual check).
 
-    `neighbors` maps interface keys to the CDP address behind them. `known` holds the
-    trunks of this device that were identified by MAC address and is updated here.
+    `neighbors` maps interface keys to the CDP address behind them, and `switches` holds
+    the addresses that belong to branch switches or routers. `known` holds
+    the trunks of this device that were identified by MAC address and is updated here.
     """
     words = "|".join(map(re.escape, options["keywords"]))
     named = re.compile(rf"(?<![A-Z])(?:{words})(?![A-Z])") if words else None
@@ -163,7 +188,7 @@ def find_trunks(ports, addresses, neighbors, options, listed, known):
             continue
         neighbor = neighbors.get(key(port["name"]))
         reason = ""
-        if neighbor in listed or (neighbor is not None and not by_name):
+        if neighbor in switches or (neighbor is not None and not by_name):
             reason = "another Cisco device is connected"
         elif port["native"] in untouchable or (
             port["allowed"] is not None and set(port["allowed"]) <= untouchable
@@ -184,6 +209,9 @@ def blank(device, access):
     return {
         **{k: device[k] for k in ("ip", "role", "hostname")},
         **{k: [] for k in ("vlans", "trunks", "notes", "neighbors")},
+        **{k: [] for k in ("others", "addresses", "arp")},
+        "clients": {},
+        "found": device.get("found", ""),
         "access": access,
         "clock": "",
     }
@@ -213,12 +241,15 @@ def read_device(device, options, listed, known, connection=None):
                 neighbors[key(port[1])] = address[1] if address else ""
             if address and re.search(r"Capabilities:.*Switch", block):
                 state["neighbors"].append(address[1])
+        table = session.show(MACS) or ""
+        state["clients"] = clients(table, ports)
+        state["addresses"] = [a for p in ports.values() for a in p["addresses"]]
         trunks, review = find_trunks(
             ports,
-            macs(session.show(MACS) or ""),
+            macs(table),
             neighbors,
             options,
-            listed,
+            listed | set(state["neighbors"]),
             known.setdefault(device["ip"], {}),
         )
         state["notes"] = review
@@ -233,28 +264,29 @@ def read_device(device, options, listed, known, connection=None):
             for t in trunks
         ]
         if device["role"] == "router":
+            state["arp"] = directory.arp_hosts(
+                session.show(ARP) or "",
+                directory.subnet(device["ip"]),
+                set(options["hosts"]),
+            )
             for port in ports.values():
                 if not port["vlan"] or not port["addresses"]:
                     continue
                 if port["vlan"] in (*options["protected"], *options["p2p"]):
                     continue
-                if port["vlan"] in options["vlans"]:
-                    if device["ip"] in port["addresses"]:
-                        state["notes"].append(
-                            f"{port['name']} holds the management address and stays unchanged"
-                        )
-                    else:
-                        state["vlans"].append(
-                            {
-                                "name": port["name"],
-                                "vlan": port["vlan"],
-                                "state": "shut" if port["shut"] else "on",
-                            }
-                        )
-                elif port["shut"]:
+                if device["ip"] in port["addresses"]:
                     state["notes"].append(
-                        f"{port['name']} is shut and is not in the user VLANs"
+                        f"{port['name']} holds the management address and stays unchanged"
                     )
+                    continue
+                kind = "vlans" if port["vlan"] in options["vlans"] else "others"
+                state[kind].append(
+                    {
+                        "name": port["name"],
+                        "vlan": port["vlan"],
+                        "state": "shut" if port["shut"] else "on",
+                    }
+                )
         state["clock"] = session.clock
     except Exception:
         # Library errors can include device output or credentials.
@@ -265,8 +297,65 @@ def read_device(device, options, listed, known, connection=None):
     return state
 
 
-def assess(site, states, listed):
-    """One branch with its position, blocking reasons and both plans."""
+def port_open(ip, port=22):
+    try:
+        with socket.create_connection((ip, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def discover(members, states, options, taken, first):
+    """Devices to read next for one site: {address: how it was found}."""
+    routers = [d for d in members if d["role"] == "router"]
+    if len(routers) != 1:
+        return {}
+    prefix = directory.subnet(routers[0]["ip"])
+    own = {address for s in states for address in s["addresses"]}
+    found = {ip: "CDP" for s in states for ip in s["neighbors"]}
+    if first:
+        for ip in (ip for s in states for ip in s["arp"]):
+            found.setdefault(ip, "ARP")
+        readable = any(s["role"] == "router" and s["access"] == "OK" for s in states)
+        if readable and not found and len(members) == 1:
+            addresses = [f"{prefix}.{host}" for host in options["hosts"]]
+            found = {ip: "scan" for ip in addresses if ip not in own and port_open(ip)}
+    return {
+        ip: how
+        for ip, how in found.items()
+        if ip not in taken and ip not in own and directory.subnet(ip) == prefix
+    }
+
+
+def busy_vlans(states, options, memory, now):
+    """{VLAN: clients} for other VLANs with enough clients, now or in recent weeks."""
+    current = {}
+    for state in states:
+        for vlan, count in state["clients"].items():
+            current[vlan] = current.get(vlan, 0) + count
+    peak = memory["peak"]
+    for vlan, count in current.items():
+        old = peak.get(str(vlan))
+        if not old or count >= old[0] or now - old[1] > REMEMBER_DAYS * 86400:
+            peak[str(vlan)] = [count, now]
+    limit = options["clients"][0] if options["clients"] else None
+    fixed = {*options["vlans"], *options["p2p"], *options["protected"]}
+    return {
+        int(vlan): count
+        for vlan, (count, seen) in peak.items()
+        if limit is not None
+        and count > limit
+        and now - seen <= REMEMBER_DAYS * 86400
+        and int(vlan) not in fixed
+    }
+
+
+def assess(site, states, listed, busy, memory):
+    """One branch with its position, blocking reasons and both plans.
+
+    `busy` maps the other VLANs a rollback turns on to their clients. `memory` holds
+    what the last rollback changed.
+    """
     blocked, notes = [], []
     routers = [s for s in states if s["role"] == "router"]
     if len(routers) != 1:
@@ -274,17 +363,48 @@ def assess(site, states, listed):
     for state in states:
         label = f"{state['hostname']} ({state['ip']})"
         if state["access"] != "OK":
+            if state["found"] in ("ARP", "scan"):
+                # The address answered in the switch range but may be anything.
+                notes.append(f"{state['ip']} was skipped: {state['access']}")
+                continue
             blocked.append(f"{label}: {state['access']}")
         notes += [f"{label}: {note}" for note in state["notes"]]
-        blocked += [
-            f"{label}: neighbor switch {ip} is not in the inventory"
-            for ip in state["neighbors"]
-            if ip not in listed
-        ]
+        for ip in state["neighbors"]:
+            if ip in listed:
+                continue
+            if routers and directory.subnet(ip) == directory.subnet(routers[0]["ip"]):
+                blocked.append(f"{label}: neighbor switch {ip} was not read")
+            else:
+                notes.append(
+                    f"{label}: neighbor switch {ip} is outside this site's addresses"
+                )
+    states = [s for s in states if s["access"] == "OK" or not s["found"]]
     vlans = [
         {**v, "ip": s["ip"], "device": s["hostname"]}
         for s in routers
         for v in s["vlans"]
+    ]
+    others = {
+        v["vlan"]: {**v, "ip": s["ip"], "device": s["hostname"]}
+        for s in routers
+        for v in s["others"]
+    }
+    opened = {int(vlan) for vlan in memory.get("opened", {})}
+    extra = []
+    for vlan, port in sorted(others.items()):
+        count = busy.get(vlan)
+        if port["state"] == "shut" and count is not None:
+            extra.append({**port, "reason": f"{count} clients"})
+        elif port["state"] == "on" and vlan in opened:
+            extra.append({**port, "reason": "turned on by the last rollback"})
+        elif port["state"] == "shut":
+            notes.append(f"{port['name']} is shut and has too few clients to turn on")
+        elif count is not None:
+            notes.append(f"{port['name']} has {count} clients, is on and stays on")
+    notes += [
+        f"VLAN {vlan} has {count} clients but no address on the router"
+        for vlan, count in sorted(busy.items())
+        if routers and routers[0]["access"] == "OK" and vlan not in others
     ]
     trunks = [
         {**t, "ip": s["ip"], "device": s["hostname"]}
@@ -293,6 +413,10 @@ def assess(site, states, listed):
     ]
     up = [t for t in trunks if t["state"] == "up"]
     used = up or [t for t in trunks if t["state"] == "shut"]
+    if not up and len(used) > 1:
+        # All are shut: the last rollback says which one carried the branch.
+        last = [t for t in used if [t["ip"], t["name"]] == memory.get("trunk")]
+        used = last or used
     if not vlans:
         blocked.append("No user VLAN interface with an address on the router")
     if not trunks:
@@ -320,19 +444,24 @@ def assess(site, states, listed):
             position = "Mixed"
 
     def step(item, command):
-        return {k: item[k] for k in ("ip", "device", "name")} | {"command": command}
+        found = {k: item[k] for k in ("ip", "device", "name")} | {"command": command}
+        return found | ({"reason": item["reason"]} if "reason" in item else {})
 
     plans = {"rollback": [], "rollout": []}
     if not blocked:
         trunk = used[0]
         plans["rollback"] = [
-            step(v, "no shutdown") for v in vlans if v["state"] == "shut"
+            step(v, "no shutdown") for v in vlans + extra if v["state"] == "shut"
         ] + [step(trunk, "shutdown") for _ in range(trunk["state"] == "up")]
         plans["rollout"] = [
             step(trunk, "no shutdown") for _ in range(trunk["state"] == "shut")
-        ] + [step(v, "shutdown") for v in vlans if v["state"] == "on"]
+        ] + [step(v, "shutdown") for v in vlans + extra if v["state"] == "on"]
     # The digest covers everything an execution relies on, not only its steps.
-    basis = json.dumps([vlans, trunks, sorted(s["ip"] for s in states)], sort_keys=True)
+    chosen = [[t["ip"], t["name"]] for t in used]
+    # Client counts change all the time, so only the VLANs they select are covered.
+    changed = [{k: v[k] for k in v if k != "reason"} for v in extra]
+    addresses = sorted(s["ip"] for s in states)
+    basis = json.dumps([vlans, changed, trunks, chosen, addresses], sort_keys=True)
     return {
         "site": site,
         "position": position,
@@ -340,10 +469,11 @@ def assess(site, states, listed):
         "blocked": blocked,
         "notes": notes,
         "devices": [
-            {k: s[k] for k in ("ip", "role", "hostname", "access", "clock")}
+            {k: s[k] for k in ("ip", "role", "hostname", "access", "clock", "found")}
             for s in states
         ],
-        "vlans": vlans,
+        "vlans": vlans + extra,
+        "busy": {str(v["vlan"]): busy[v["vlan"]] for v in extra if v["vlan"] in busy},
         "trunks": trunks,
         "plans": plans,
         "digest": hashlib.sha256(basis.encode()).hexdigest()[:16],
@@ -386,7 +516,21 @@ def approve(check, body, now):
         f"{mode.upper()} {len(chosen)}"
     ):
         raise ValueError("Review the plan and type the confirmation exactly.")
-    return {"mode": mode, "sites": chosen}
+    checked = {b["site"]: b for b in result["branches"] if b["site"] in chosen}
+    return {
+        "mode": mode,
+        "sites": chosen,
+        # The execution reads the switches and VLANs of the reviewed check, nothing else.
+        "found": {
+            site: [
+                {"ip": d["ip"], "hostname": d["hostname"], "found": d["found"]}
+                for d in b["devices"]
+                if d["found"]
+            ]
+            for site, b in checked.items()
+        },
+        "busy": {site: b["busy"] for site, b in checked.items()},
+    }
 
 
 def wait_for_link(session, name):
@@ -420,9 +564,30 @@ def apply(connection, session, steps, mode, trunks):
     return ""
 
 
-def execute_site(site, devices, request, options, listed, known):
-    """(branch, step rows). Every device is read again before the first change."""
+def remember(branch, mode, memory, now):
+    """Keep what a rollback changed, so the next rollout can undo exactly that."""
+    opened = dict(memory["opened"])
+    trunks = {(t["ip"], t["name"]) for t in branch["trunks"]}
+    vlans = {(v["ip"], v["name"]): str(v["vlan"]) for v in branch["vlans"]}
+    for step in branch["steps"]:
+        where = step["ip"], step["name"]
+        if step["status"] in ("Not run", "Not applied"):
+            continue
+        if where in trunks and mode == "rollback":
+            memory["trunk"] = list(where)
+        elif where in vlans and "reason" in step:
+            if mode == "rollback":
+                opened[vlans[where]] = now
+            elif step["status"] == "Done":
+                opened.pop(vlans[where], None)
+    memory["opened"] = opened
+
+
+def execute_site(site, devices, request, options, listed, known, memory, save):
+    """The branch with its steps. Every device is read again before the first change."""
     mode, connections = request["mode"], {}
+    busy = {int(vlan): count for vlan, count in request["busy"].get(site, {}).items()}
+    branch = {}
     try:
         states = []
         for device in devices:
@@ -432,7 +597,7 @@ def execute_site(site, devices, request, options, listed, known):
                 states.append(read_device(device, options, listed, known, connection))
             else:
                 states.append(blank(device, access))
-        branch = assess(site, states, listed)
+        branch = assess(site, states, listed, busy, memory)
         steps = [{**s, "status": "Not run"} for s in branch["plans"][mode]]
         branch["steps"] = steps
         if branch["digest"] != request["sites"][site] or not branch["ready"]:
@@ -476,6 +641,10 @@ def execute_site(site, devices, request, options, listed, known):
         )
         return branch
     finally:
+        # Saved per branch, so one that stops halfway can still be undone.
+        if branch.get("steps"):
+            remember(branch, mode, memory, time.time())
+            save()
         for connection in connections.values():
             try:
                 connection.disconnect()
@@ -495,22 +664,57 @@ def run(config, out, result, map_devices, record, request=None):
         known = json.loads(saved.read_text(encoding="utf8"))
     except (OSError, ValueError):
         known = {}
+    memories_file = out.parent / "branches.json"
+    try:
+        memories = json.loads(memories_file.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        memories = {}
+    for site in grouped:
+        # Every key exists up front: branches run side by side while one is saved.
+        memories[site] = {
+            "peak": {},
+            "opened": {},
+            "trunk": [],
+            **memories.get(site, {}),
+        }
+    lock = threading.Lock()
+
+    def save():
+        with lock:
+            temporary = memories_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps(memories), encoding="utf8")
+            temporary.replace(memories_file)
+
     if request:
-        chosen = [
-            {"site": site, "ip": "", "devices": grouped.get(site, [])}
-            for site in request["sites"]
-        ]
+        chosen = []
+        for site in request["sites"]:
+            members = grouped.get(site, [])
+            account = next((d for d in members if d["role"] == "router"), None)
+            found = [
+                {**account, "role": "switch", **d}
+                for d in request["found"].get(site, [])
+                if account and d["ip"] not in listed
+            ]
+            chosen.append({"site": site, "ip": "", "devices": members + found})
+        listed |= {d["ip"] for c in chosen for d in c["devices"]}
         branches = []
         for item, branch in map_devices(
             chosen,
             workers,
             lambda c: execute_site(
-                c["site"], c["devices"], request, options, listed, known
+                c["site"],
+                c["devices"],
+                request,
+                options,
+                listed,
+                known,
+                memories.get(c["site"], {}),
+                save,
             ),
         ):
             if branch is None:
                 branch = {
-                    **assess(item["site"], [], listed),
+                    **assess(item["site"], [], listed, {}, {}),
                     "steps": [],
                     "outcome": "Stopped unexpectedly. Check the branch now",
                 }
@@ -522,21 +726,59 @@ def run(config, out, result, map_devices, record, request=None):
             "steps not done": sum(s["status"] != "Done" for s in steps),
         }
     else:
-        states = {}
-        for device, state in map_devices(
-            devices, workers, lambda d: read_device(d, options, listed, known)
-        ):
-            state = state or blank(device, "Check failed")
-            record(result, "Devices", device, state["access"] == "OK")
-            states[device["ip"]] = state
-        branches = [
-            assess(site, [states[d["ip"]] for d in members], listed)
-            for site, members in grouped.items()
-        ]
+        states = {site: [] for site in grouped}
+        taken, batch, found_switches = set(listed), devices, 0
+        for round_number in range(DISCOVERY_ROUNDS + 1):
+            for device, state in map_devices(
+                batch, workers, lambda d: read_device(d, options, listed, known)
+            ):
+                state = state or blank(device, "Check failed")
+                known_addresses = {s["ip"] for s in states[device["site"]]}
+                if device.get("found"):
+                    if known_addresses & set(state["addresses"]):
+                        continue  # Another address of a switch that was already read.
+                    found_switches += state["access"] == "OK"
+                if state["access"] == "OK" or device.get("found") not in (
+                    "ARP",
+                    "scan",
+                ):
+                    record(result, "Devices", device, state["access"] == "OK")
+                states[device["site"]].append(state)
+            if round_number == DISCOVERY_ROUNDS:
+                break
+            batch = []
+            for site, members in grouped.items():
+                account = next((d for d in members if d["role"] == "router"), None)
+                for ip, how in discover(
+                    members, states[site], options, taken, round_number == 0
+                ).items():
+                    # The branch account of the router also signs in to its switches.
+                    batch.append(
+                        {
+                            **account,
+                            "ip": ip,
+                            "hostname": ip,
+                            "role": "switch",
+                            "found": how,
+                        }
+                    )
+                    taken.add(ip)
+            if not batch:
+                break
+        branches = []
+        for site in grouped:
+            busy = busy_vlans(states[site], options, memories[site], time.time())
+            # Other addresses of a switch that was read are not missing switches.
+            read = {a for s in states[site] for a in [s["ip"], *s["addresses"]]}
+            branches.append(
+                assess(site, states[site], listed | read, busy, memories[site])
+            )
+        save()
         result["metrics"] = {
             "branches ready": sum(b["ready"] for b in branches),
             "on SD-WAN": sum(b["position"] == "SD-WAN" for b in branches),
             "on router": sum(b["position"] == "Router" for b in branches),
+            "switches found": found_switches,
         }
     result["branches"] = branches
     if request:
@@ -581,8 +823,8 @@ def run(config, out, result, map_devices, record, request=None):
     audit.add_sheet(
         book,
         "Steps",
-        ["Site", "Direction", "Order", "Device", "IP", "Interface", "Command", "Status"]
-        + ["Device clock"],
+        ["Site", "Direction", "Order", "Device", "IP", "Interface", "Command", "Reason"]
+        + ["Status", "Device clock"],
         [
             [
                 b["site"],
@@ -592,6 +834,7 @@ def run(config, out, result, map_devices, record, request=None):
                 s["ip"],
                 s["name"],
                 s["command"],
+                s.get("reason", ""),
                 s.get("status", "Planned"),
                 s.get("clock", ""),
             ]
