@@ -7,6 +7,11 @@ import requests
 from openpyxl import Workbook
 from rich.console import Console
 
+import advisories
+import audit
+import branches
+import cutover
+import wlc
 from netroku_cli import backup
 from netroku_cli.lib.aci import compare as aci_compare, snapshot as aci_snapshot
 from netroku_cli.lib.aci.health import ACIHealthChecker
@@ -244,13 +249,23 @@ def notify(feature, config, out, result):
         return "Delivery failed"
 
 
-def execute(feature, config, out, previous=None):
+def execute(feature, config, out, previous=None, request=None):
     out.mkdir(parents=True, exist_ok=False)
     result = {"groups": {}, "metrics": {}, "failures": []}
     if feature == "backup":
         backups(config, out, result)
     elif feature in ("health-legacy", "health-aci"):
         health(feature, config, out, result, previous)
+    elif feature == "branch-audit":
+        audit.run(config, out, result, map_devices, record)
+    elif feature == "branch-discovery":
+        branches.run(config, out, result, map_devices, record)
+    elif feature == "security-advisories":
+        advisories.run(config, out, result, map_devices, record)
+    elif feature == "wlc-checklist":
+        wlc.run(config, out, result, map_devices, record)
+    elif feature == "cutover":
+        cutover.run(config, out, result, map_devices, record, request)
     else:
         raise ValueError("Unknown collection type")
     if result["failures"]:
@@ -262,12 +277,18 @@ def execute(feature, config, out, previous=None):
     result["status"] = (
         "failed"
         if not succeeded
-        else "partial" if failed or result.get("snapshotWarnings") else "success"
+        else (
+            "partial"
+            if failed or result.get("snapshotWarnings") or result.get("warnings")
+            else "success"
+        )
     )
     result["files"] = sorted(
         p.relative_to(out).as_posix()
         for p in out.rglob("*")
         if p.is_file()
-        and (p.suffix in (".txt", ".xlsx", ".zip") or p.name.endswith(".tar.gz"))
+        and (
+            p.suffix in (".txt", ".xlsx", ".docx", ".zip") or p.name.endswith(".tar.gz")
+        )
     )
     return result

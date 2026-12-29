@@ -140,6 +140,11 @@ const MIGRATED_PURPOSES: MigratedPurpose[] = [
     obsoletePaths: ['src/actions/legacy-health.ts', 'src/components/legacy/health/health-view.tsx'],
   },
   {
+    name: 'legacy-lifecycle',
+    routes: [{ root: 'src/app/(app)/legacy/lifecycle', allowedFiles: ['page.tsx'] }],
+    entryRoots: ['src/components/legacy/lifecycle'],
+  },
+  {
     name: 'legacy-interfaces',
     routes: [
       {
@@ -214,6 +219,10 @@ const MIGRATED_PURPOSES: MigratedPurpose[] = [
       },
       {
         root: 'src/app/(app)/inventory/racks',
+        allowedFiles: ['page.tsx'],
+      },
+      {
+        root: 'src/app/(app)/inventory/warehouse',
         allowedFiles: ['page.tsx'],
       },
     ],

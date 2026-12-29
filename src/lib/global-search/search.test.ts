@@ -29,12 +29,19 @@ describe('global search navigation', () => {
     expect(member.some((item) => item.href === '/legacy/endpoints')).toBe(true)
     expect(member.some((item) => item.href.startsWith('/automation/'))).toBe(false)
     expect(
-      searchPages('automation', 'admin').flatMap((group) => group.items.map((item) => item.href)),
+      searchPages('', 'admin')
+        .flatMap((group) => group.items.map((item) => item.href))
+        .filter((href) => href.startsWith('/automation/')),
     ).toEqual([
       '/automation/backup',
       '/automation/branch-template',
+      '/automation/branch-discovery',
+      '/automation/branch-audit',
+      '/automation/cutover',
       '/automation/health',
       '/automation/pm',
+      '/automation/security-advisories',
+      '/automation/wlc-checklist',
     ])
     expect(
       searchPages('health check', 'admin')

@@ -28,6 +28,10 @@ const VIEW_SHELL_ROUTES = [
     'src/components/inventory/devices/device-import-shell.tsx',
   ],
   ['src/app/(app)/inventory/racks/page.tsx', 'src/components/inventory/racks/racks-shell.tsx'],
+  [
+    'src/app/(app)/inventory/warehouse/page.tsx',
+    'src/components/inventory/warehouse/warehouse-shell.tsx',
+  ],
   ['src/app/(app)/legacy/devices/page.tsx', 'src/components/legacy/devices/devices-shell.tsx'],
   [
     'src/app/(app)/legacy/endpoints/page.tsx',

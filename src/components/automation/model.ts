@@ -10,6 +10,35 @@ export type Settings = {
   webex: string
   ready: boolean
   customSaved: boolean
+  options: Option[]
+}
+export type Option = {
+  key: string
+  label: string
+  help: string
+  secret: boolean
+  saved: number
+  value: string
+}
+export type CutoverStep = {
+  ip: string
+  device: string
+  name: string
+  command: string
+  reason?: string
+  status?: string
+}
+export type CutoverBranch = {
+  site: string
+  position: string
+  ready: boolean
+  blocked: string[]
+  notes: string[]
+  devices: { ip: string; hostname: string }[]
+  plans: Record<'rollback' | 'rollout', CutoverStep[]>
+  digest: string
+  steps?: CutoverStep[]
+  outcome?: string
 }
 export type Run = { id: string; created: number; status: string; week?: number }
 export type BackupNode = { site: string; name: string; ip: string; success: boolean; file: string }
@@ -23,11 +52,16 @@ export type Detail = Run & {
   metrics?: Record<string, number>
   baseline?: string
   webex?: string
+  warnings?: string[]
+  mode?: 'check' | 'rollback' | 'rollout'
+  requestedBy?: string
+  branches?: CutoverBranch[]
 }
 export type State = {
   settings: Settings
   configured: boolean
   busy: boolean
+  execution?: boolean
   healthWorkers?: Record<string, number>
   healthCounts?: Record<string, number>
   otherBusy?: boolean

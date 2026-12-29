@@ -10,7 +10,9 @@ export async function AutomationShell({ feature }: { feature: string }) {
   if (session?.user.role !== 'admin') redirect('/dashboard')
   if (feature === 'health-legacy') redirect('/automation/health?platform=legacy')
   if (feature === 'health-aci') redirect('/automation/health?platform=aci')
-  const item = AUTOMATION_NAV.items.find((item) => item.href === '/automation/' + feature)
+  const item = AUTOMATION_NAV.items
+    .flatMap((item) => [item, ...(item.children ?? [])])
+    .find((item) => item.href === '/automation/' + feature)
   if (!item) notFound()
   if (feature === 'branch-template') return <BranchTemplates />
   if (feature === 'pm') return <PMProjects />

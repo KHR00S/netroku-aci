@@ -7,6 +7,7 @@ import { IconPlayerPlay, IconSettings, IconClock } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { RunHistory } from './run-history'
 import { request, panel, timestamp, warning, type State, type Detail } from './model'
+import { Cutover } from './cutover'
 import { Setup } from './setup'
 import { Viewer } from './viewer'
 
@@ -58,6 +59,11 @@ function Summary({ run }: { run: Detail }) {
           ))}
         </div>
       )}
+      {run.warnings?.map((message) => (
+        <p key={message} className={warning}>
+          {message}
+        </p>
+      ))}
       <div className="grid gap-4 p-5 sm:grid-cols-2">
         {groups.map(([name, c]) => (
           <div key={name} className="space-y-2">
@@ -208,8 +214,10 @@ export function Workspace({
               <IconPlayerPlay />
               {data.busy
                 ? 'Job active'
-                : feature === 'backup'
-                  ? 'Run now'
+                : !feature.startsWith('health-')
+                  ? feature === 'cutover'
+                    ? 'Run check'
+                    : 'Run now'
                   : feature === 'health-aci'
                     ? 'Run ACI'
                     : 'Run Legacy'}
@@ -273,7 +281,7 @@ export function Workspace({
                 {Object.values(data.settings.counts).reduce((sum, n) => sum + n, 0)} inventory rows
               </span>
             </div>
-            {!data.settings.ready && (
+            {!data.settings.ready && (feature === 'backup' || feature.startsWith('health-')) && (
               <p className={warning}>
                 Results won’t be forwarded to Webex.{' '}
                 {data.settings.webex === 'off'
@@ -297,6 +305,16 @@ export function Workspace({
             {run ? (
               <>
                 <Summary run={run} />
+                {!!run.branches?.length && (
+                  <Cutover
+                    key={'cutover-' + run.id}
+                    run={run}
+                    latest={month === 'latest' && run.id === data.history[0]?.id}
+                    enabled={!!data.execution}
+                    busy={pending || data.busy}
+                    execute={submit}
+                  />
+                )}
                 {feature.startsWith('health-') && (
                   <p className="text-xs text-muted-foreground">
                     Successful counts refer to data collection. Review the health metrics and
@@ -311,7 +329,9 @@ export function Workspace({
                 <p className="mt-2 text-sm text-muted-foreground">
                   {data.healthCounts
                     ? 'Start a health check to see results for this platform.'
-                    : 'Choose Run now to collect data. Results will appear here.'}
+                    : feature === 'cutover'
+                      ? 'Choose Run check to read each branch. A check never changes a device.'
+                      : 'Choose Run now to collect data. Results will appear here.'}
                 </p>
               </div>
             )}

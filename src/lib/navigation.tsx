@@ -19,6 +19,10 @@ import {
   IconBoxSeam,
   IconShieldLock,
   IconTemplate,
+  IconCalendarOff,
+  IconClipboardCheck,
+  IconShieldExclamation,
+  IconWifi,
 } from '@tabler/icons-react'
 
 // ─── Nav structure ────────────────────────────────────────────────────────────
@@ -68,6 +72,10 @@ export const ACI_NAV: NavSection[] = [
           {
             href: '/inventory/racks',
             label: 'Racks',
+          },
+          {
+            href: '/inventory/warehouse',
+            label: 'Warehouse Stock',
           },
         ],
       },
@@ -237,6 +245,16 @@ export const AUTOMATION_NAV: NavSection = {
       adminOnly: true,
     },
     {
+      label: 'Branches',
+      icon: <IconClipboardCheck size={15} />,
+      adminOnly: true,
+      children: [
+        { href: '/automation/branch-discovery', label: 'Branches & HO' },
+        { href: '/automation/branch-audit', label: 'Branch Audit' },
+        { href: '/automation/cutover', label: 'Cutover' },
+      ],
+    },
+    {
       href: '/automation/health',
       label: 'Health Check',
       icon: <IconHeartbeat size={15} />,
@@ -246,6 +264,18 @@ export const AUTOMATION_NAV: NavSection = {
       href: '/automation/pm',
       label: 'Preventive Maintenance',
       icon: <IconBook size={15} />,
+      adminOnly: true,
+    },
+    {
+      href: '/automation/security-advisories',
+      label: 'Security Advisories',
+      icon: <IconShieldExclamation size={15} />,
+      adminOnly: true,
+    },
+    {
+      href: '/automation/wlc-checklist',
+      label: 'WLC Checklist',
+      icon: <IconWifi size={15} />,
       adminOnly: true,
     },
   ],
@@ -273,6 +303,11 @@ export const LEGACY_INFRASTRUCTURE: NavSection = {
       href: '/legacy/endpoints',
       label: 'Endpoints',
       icon: <IconDeviceDesktopSearch size={15} stroke={1.75} />,
+    },
+    {
+      href: '/legacy/lifecycle',
+      label: 'Lifecycle',
+      icon: <IconCalendarOff size={15} stroke={1.75} />,
     },
   ],
 }

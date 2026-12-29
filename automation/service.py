@@ -13,12 +13,14 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from flask import Flask, request, send_file
 from werkzeug.exceptions import HTTPException
 
+import cutover
 from settings import (
     DATA,
     FORMATS,
@@ -174,7 +176,7 @@ def run_job(identifier):
 
     with database() as db:
         row = db.execute(
-            """SELECT feature,config,folder FROM runs JOIN profiles USING(feature)
+            """SELECT feature,config,folder,result FROM runs JOIN profiles USING(feature)
             WHERE id=? AND status='running'""",
             (identifier,),
         ).fetchone()
@@ -188,7 +190,15 @@ def run_job(identifier):
             result = execute_job(config, out)
             finish(identifier, result)
             return
-    result = execute(feature, config, out, previous)
+        change = json.loads(row["result"]).get("request")
+    if change and time.time() > change["expires"]:
+        # An approved change must not start long after it was approved.
+        finish(
+            identifier,
+            {"status": "failed", "error": "Not started in time. Nothing changed."},
+        )
+        return
+    result = execute(feature, config, out, previous, change)
     if previous:
         result["baseline"] = previous.name
     finish(identifier, result)
@@ -447,6 +457,31 @@ def save_profiles(db, feature, body, config, now):
     return {"saved": True}
 
 
+def execute_cutover(db, config, body, now):
+    if db.execute(
+        "SELECT 1 FROM runs WHERE status IN ('queued','running','aborting')"
+    ).fetchone():
+        return {"error": "Wait until no other automation job is active."}, 409
+    check = db.execute(
+        "SELECT * FROM runs WHERE feature='cutover' ORDER BY created DESC LIMIT 1"
+    ).fetchone()
+    try:
+        change = cutover.approve(check, body, now)
+    except ValueError as exc:
+        raise Invalid(str(exc)) from exc
+    actor = request.headers.get("X-Actor", "Admin")
+    name = unquote(request.headers.get("X-Actor-Name", "")) or actor
+    identifier = enqueue(db, "cutover", config, actor, now)
+    db.execute(
+        "UPDATE runs SET result=? WHERE id=?",
+        (
+            json.dumps({"request": {**change, "by": name, "expires": now + 300}}),
+            identifier,
+        ),
+    )
+    return {"id": identifier}, 202
+
+
 @app.route("/work", methods=["GET", "POST"])
 def work():
     expected = "Bearer " + key("http").hex()
@@ -510,6 +545,8 @@ def work():
                         now,
                     )
                 }, 202
+            if body.get("action") == "execute" and feature == "cutover" and profile:
+                return execute_cutover(db, config, body, now)
             raise Invalid("Save settings before running.")
         health = {}
         if feature in HEALTH_GROUPS:
@@ -552,6 +589,7 @@ def work():
             }
         return dict(
             **health,
+            execution=feature == "cutover" and cutover.enabled(),
             settings=public_settings(feature, config),
             configured=bool(profile),
             due=profile["due"] if profile else None,
