@@ -12,6 +12,7 @@ DATA = Path(os.getenv("AUTOMATION_DATA", "data")).resolve()
 ZONE = os.getenv("AUTOMATION_TIMEZONE", "Asia/Jakarta")
 BACKUP = "site;hostname;description;device_type;ip;username;password"
 HEALTH = "hostname;ip;device_type;username;password"
+AUDIT_TYPES = ("cisco_ios", "cisco_xe", "cisco_ios_telnet")
 HEALTH_GROUPS = {"health-aci": "APIC", "health-legacy": "Devices"}
 FORMATS = {
     "backup": {
@@ -21,6 +22,7 @@ FORMATS = {
         "APIC": "site;device;ip;username;password",
     },
     **{feature: {group: HEALTH} for feature, group in HEALTH_GROUPS.items()},
+    "branch-audit": {"Devices": HEALTH},
 }
 
 
@@ -96,6 +98,8 @@ def inventory(feature, group, text):
                     raise Invalid(
                         f"{error} requires the matching platform. Use apic for ACI health."
                     )
+                if feature == "branch-audit" and kind not in AUDIT_TYPES:
+                    raise Invalid(f"{error} requires {', '.join(AUDIT_TYPES)}.")
                 device["device_type"] = kind
             if device.get("site", "").startswith("HO/"):
                 device["site"] = device["site"].replace("/", "_")
@@ -117,6 +121,8 @@ def inventory(feature, group, text):
                         f"{error} conflicts with line {line}. Check the site, device and IP."
                     )
                 backup_names.setdefault(label, []).append(device)
+            elif feature == "branch-audit":
+                identity = device["ip"].casefold()
             else:
                 identity = (health_feature(device), name[:31].casefold())
             if identity in seen:

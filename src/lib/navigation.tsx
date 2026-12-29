@@ -19,6 +19,8 @@ import {
   IconBoxSeam,
   IconShieldLock,
   IconTemplate,
+  IconCalendarOff,
+  IconClipboardCheck,
 } from '@tabler/icons-react'
 
 // ─── Nav structure ────────────────────────────────────────────────────────────
@@ -237,6 +239,12 @@ export const AUTOMATION_NAV: NavSection = {
       adminOnly: true,
     },
     {
+      href: '/automation/branch-audit',
+      label: 'Branch Audit',
+      icon: <IconClipboardCheck size={15} />,
+      adminOnly: true,
+    },
+    {
       href: '/automation/health',
       label: 'Health Check',
       icon: <IconHeartbeat size={15} />,
@@ -273,6 +281,11 @@ export const LEGACY_INFRASTRUCTURE: NavSection = {
       href: '/legacy/endpoints',
       label: 'Endpoints',
       icon: <IconDeviceDesktopSearch size={15} stroke={1.75} />,
+    },
+    {
+      href: '/legacy/lifecycle',
+      label: 'Lifecycle',
+      icon: <IconCalendarOff size={15} stroke={1.75} />,
     },
   ],
 }

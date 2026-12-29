@@ -66,7 +66,9 @@ export function Setup({
         <p className="text-sm text-muted-foreground">
           {backup
             ? 'Add one or more groups. Each group has its own folder and worker pool.'
-            : 'Upload one CSV for both health checks. Device types containing “apic” go to ACI. All other rows go to Legacy. Each platform present in the file replaces its saved device list.'}{' '}
+            : !health
+              ? 'Upload the branch routers and switches to audit. The audit only runs show commands. SNMP community strings and AAA keys are left out of the report.'
+              : 'Upload one CSV for both health checks. Device types containing “apic” go to ACI. All other rows go to Legacy. Each platform present in the file replaces its saved device list.'}{' '}
           Upload UTF-8 CSV files with or without the template header. Saved credentials are
           encrypted. Leave a file blank to keep the current inventory.
         </p>
@@ -91,7 +93,7 @@ export function Setup({
                 <label htmlFor={name} className="font-medium">
                   {health ? 'ACI and Legacy devices' : name}
                 </label>
-                {backup && s.counts[name] > 0 && (
+                {!health && s.counts[name] > 0 && (
                   <span className="text-xs text-muted-foreground">{s.counts[name]} saved</span>
                 )}
                 <a

@@ -360,7 +360,8 @@ export function Viewer({ base, run }: { base: string; run: Detail }) {
   const matches = files.filter((file) => file.toLowerCase().includes(filter.toLowerCase()))
   const path = matches.includes(choice)
     ? choice
-    : (matches.find((p) => p === 'failed-hosts.xlsx') ??
+    : (matches.find((p) => p === 'branch-audit.xlsx') ??
+      matches.find((p) => p === 'failed-hosts.xlsx') ??
       matches.find(
         (p) => p.startsWith('health-') || p.endsWith('_INTERFACES.xlsx') || p.endsWith('.txt'),
       ) ??

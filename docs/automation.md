@@ -35,7 +35,7 @@ Download a template from the feature. UTF-8 CSVs can be headerless or use exactl
 | --- | --- |
 | Backup DC, HO, Branch | `site;hostname;description;device_type;ip;username;password` |
 | Backup APIC | `site;device;ip;username;password` |
-| Shared ACI and Legacy health | `hostname;ip;device_type;username;password` |
+| Shared ACI and Legacy health, Branch Audit | `hostname;ip;device_type;username;password` |
 
 The backup description can be empty. The worker converts historical `HO/` prefixes to `HO_`. Names must be safe directory and sheet names. Backup imports use full names, count identical rows once and append @IP to distinguish different addresses for a repeated name.
 
@@ -55,6 +55,23 @@ ACI workers limit parallel sites for both snapshot collection and health reporti
 - **Run history** groups backups, health checks and PM project runs by month, then by days 1–7, 8–14, 15–21 and 22 through the end of the month.
 - **Health checks** have separate reports, metrics and compressed snapshots. A successful collection can contain device faults. Review the dashboard and individual sheets. Complete runs compare to the last fully successful collection of the same platform. Partial and failed collections do not replace that baseline.
 - The workbook viewer supports sheet selection, text search and pages of 100 rows. Downloads preserve the original Excel layout.
+
+## Branch Audit
+
+1. Open **Netroku Automation → Branch Audit** and upload one row per router or switch. Accepted types are `cisco_ios`, `cisco_xe` and `cisco_ios_telnet`. Each address can appear once.
+2. Choose **Run now** or set a schedule. The worker signs in to each device directly, runs a fixed list of `show` commands and follows each one with `show clock`. It never enters configuration mode.
+3. Open `branch-audit.xlsx` in the results. **Summary** has one row per device. **BGP neighbors** appears when a device has neighbors.
+
+| Area | Reported | Listed as a finding |
+| --- | --- | --- |
+| Access | Unreachable, authentication failed or OK | Counted as failed |
+| Version | Release, running image and boot variable | Boot variable unset or different from the running image |
+| AAA | Servers used by login | Login does not use an AAA server |
+| NTP | State, source and configured servers | Not synchronized, or log timestamps not in local time |
+| SNMP | Number of RO and RW communities | Write access or no ACL |
+| BGP | State, prefixes, route maps and description | Neighbor not established |
+
+A rejected or unrecognized command is reported as **Not readable**. A switch that rejects the BGP command is not listed as a finding. Community strings, AAA keys and raw output are not saved. NTP and TACACS compliance against expected servers remains under **Inventory → Compliance**. Results are not sent to Webex.
 
 ## Branch Configuration Generator
 

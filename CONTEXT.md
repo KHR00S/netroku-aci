@@ -48,7 +48,7 @@ The application has five product areas:
 
 1. ACI monitoring reads synchronized snapshots for endpoints, endpoint groups (EPGs), interfaces, nodes, and hardware.
 2. ACI workflows validate, deploy, and roll back bulk CSV configuration against an Application Policy Infrastructure Controller (APIC).
-3. Legacy monitoring accepts complete snapshots from an external IOS/NX-OS collector and renders device, health, interface, and endpoint views.
+3. Legacy monitoring accepts complete snapshots from an external IOS/NX-OS collector and renders device, health, interface, endpoint, and hardware lifecycle views. Lifecycle dates come from the hand-maintained catalog in `src/lib/legacy/lifecycle/catalog.ts`.
 4. Physical inventory manages sites, racks, devices, rack placement, and device stacks.
 5. Administration manages APIC hosts, synchronization schedules, users, audit history, and application settings.
 

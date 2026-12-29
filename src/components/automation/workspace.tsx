@@ -208,7 +208,7 @@ export function Workspace({
               <IconPlayerPlay />
               {data.busy
                 ? 'Job active'
-                : feature === 'backup'
+                : !feature.startsWith('health-')
                   ? 'Run now'
                   : feature === 'health-aci'
                     ? 'Run ACI'
@@ -273,7 +273,7 @@ export function Workspace({
                 {Object.values(data.settings.counts).reduce((sum, n) => sum + n, 0)} inventory rows
               </span>
             </div>
-            {!data.settings.ready && (
+            {!data.settings.ready && feature !== 'branch-audit' && (
               <p className={warning}>
                 Results won’t be forwarded to Webex.{' '}
                 {data.settings.webex === 'off'

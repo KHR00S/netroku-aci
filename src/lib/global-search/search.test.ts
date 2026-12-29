@@ -33,6 +33,7 @@ describe('global search navigation', () => {
     ).toEqual([
       '/automation/backup',
       '/automation/branch-template',
+      '/automation/branch-audit',
       '/automation/health',
       '/automation/pm',
     ])

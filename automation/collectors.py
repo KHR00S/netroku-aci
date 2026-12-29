@@ -7,6 +7,7 @@ import requests
 from openpyxl import Workbook
 from rich.console import Console
 
+import audit
 from netroku_cli import backup
 from netroku_cli.lib.aci import compare as aci_compare, snapshot as aci_snapshot
 from netroku_cli.lib.aci.health import ACIHealthChecker
@@ -251,6 +252,8 @@ def execute(feature, config, out, previous=None):
         backups(config, out, result)
     elif feature in ("health-legacy", "health-aci"):
         health(feature, config, out, result, previous)
+    elif feature == "branch-audit":
+        audit.run(config, out, result, map_devices, record)
     else:
         raise ValueError("Unknown collection type")
     if result["failures"]:
