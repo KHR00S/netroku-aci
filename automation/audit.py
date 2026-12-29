@@ -400,4 +400,3 @@ def run(config, out, result, map_devices, record):
     if peers:
         add_sheet(book, "BGP neighbors", NEIGHBORS, peers)
     book.save(out / "branch-audit.xlsx")
-
