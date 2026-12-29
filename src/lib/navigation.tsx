@@ -71,6 +71,10 @@ export const ACI_NAV: NavSection[] = [
             href: '/inventory/racks',
             label: 'Racks',
           },
+          {
+            href: '/inventory/warehouse',
+            label: 'Warehouse Stock',
+          },
         ],
       },
     ],

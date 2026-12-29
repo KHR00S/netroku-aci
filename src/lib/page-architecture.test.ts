@@ -221,6 +221,10 @@ const MIGRATED_PURPOSES: MigratedPurpose[] = [
         root: 'src/app/(app)/inventory/racks',
         allowedFiles: ['page.tsx'],
       },
+      {
+        root: 'src/app/(app)/inventory/warehouse',
+        allowedFiles: ['page.tsx'],
+      },
     ],
     entryRoots: ['src/components/inventory'],
     obsoletePaths: [
